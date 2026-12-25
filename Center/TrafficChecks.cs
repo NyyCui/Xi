@@ -6,7 +6,7 @@ public partial class App
     async Task CheckTraffic()
     {
         var log = new List<string>();
-        var fixture = await Task.Run(() => TrafficReport.Group([
+        var fixture = await Task.Run(() => TrafficReport.Group((Transfer[])[
             new(@"\Device\HarddiskVolume999\Browser\chrome.exe", "", 1_633_700_200, 364_061_041),
             new("Weixin.exe", null, 622_012_100, 122_046_191),
             new("WeChatAppEx.exe", "", 900_000, 1_600_000),
@@ -23,10 +23,10 @@ public partial class App
             throw new Exception("Traffic name resolution, aliases or grouping failed");
         var more = TrafficReport.Group(Enumerable.Range(1, 25).Select(i => new Transfer($"id{i}", "示例应用 " + i, (ulong)i, 0)), catalog);
         if (more.Rows.Count != 25 || more.Total != 325 || more.Rows[0].Down != 25
-            || TrafficReport.Group([new(null, null, ulong.MaxValue, 1)], catalog).Total != (decimal)ulong.MaxValue + 1)
+            || TrafficReport.Group((Transfer[])[new(null, null, ulong.MaxValue, 1)], catalog).Total != (decimal)ulong.MaxValue + 1)
             throw new Exception("Traffic denominator or wide byte totals");
         log.Add("PASS counts, aliases, missing names, no double counting, all rows and 64-bit amounts");
-        var ids = TrafficReport.Group([
+        var ids = TrafficReport.Group((Transfer[])[
             new("opaque\u0002\\svchost", "", 20, 0),
             new("another\\svchost", "", 0, 35),
             new("S-1-5-19", "", 0, 15),
@@ -65,7 +65,7 @@ public partial class App
             await AwaitPage();
             await ShowTraffic(since, until, fixture, $"traffic-{mode}");
         }
-        var empty = TrafficReport.Group([], catalog);
+        var empty = TrafficReport.Group((Transfer[])[], catalog);
         if (empty.Notice == null) throw new Exception("Empty report");
         await ShowTraffic(since, until, empty, "traffic-empty");
         async Task ResizeForDialog(int width,int height)
