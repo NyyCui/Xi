@@ -4,7 +4,7 @@
 
 # 汐 · Xi
 
-**See how your PC runs and where your time goes.**
+A Windows system monitor and activity tracker
 
 [![Release](https://img.shields.io/github/v/release/NyyCui/Xi?color=2563eb)](https://github.com/NyyCui/Xi/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/NyyCui/Xi/total)](https://github.com/NyyCui/Xi/releases)
@@ -16,68 +16,48 @@
 
 </div>
 
-How many times did you press Backspace today? Which app took most of your afternoon? Did CPU usage spike for a few seconds or stay high for an hour? Xi tracks input counts, foreground time and system load on your PC. No account or installation required. The interface is in Simplified Chinese.
+Xi shows network speed, CPU load and memory use in the taskbar. Click its tray icon to see which apps took up your day, how often you used the keyboard and how far your pointer travelled.
 
-![Daily dashboard](docs/images/overview.png)
+![Xi dashboard with sample data](docs/images/overview.png)
 
-*The screenshots and animation use sample data from isolated UI tests.*
+## Space or Backspace?
 
-## Get started
+Turn on the heatmap in 键鼠统计 and check back at the end of the day. Hover over a key to see how many times you pressed it.
 
-1. On Windows 10 version 2004 (build 19041) or newer, including Windows 11 x64, download **Xi-win-x64.zip** from [the latest release](https://github.com/NyyCui/Xi/releases/latest). Choose the portable archive rather than GitHub’s source archive.
-2. Extract everything and run `Xi/Xi.exe`. Keep the adjacent `runtime` folder. Choose your desktop layout on first launch.
-3. Click the tray icon to open the dashboard. Closing the dashboard leaves collection active. Right-click the icon to pause or quit.
+![Example keyboard heatmap](docs/images/keyboard.png)
 
-Before updating, quit Xi and back up the data directory. Extract the new version to a fresh folder. Re-enable automatic startup if the executable moved.
+Xi tracks your busiest minute at the keyboard, clicks by mouse button, wheel steps and estimated pointer travel. Expand an app in the usage ranking to see how many presses and clicks it received while in the foreground.
 
-## Which keys get the most use?
+## Where the time went
 
-![Daily key frequencies](docs/images/keyboard.png)
+Xi groups processes by app. Expand a row for the breakdown or set a daily reminder. Compare time spent working and playing across days, weeks, months or years. Browse the 52-week activity calendar or export daily totals as CSV.
 
-- **Keyboard** shows total key presses, the busiest minute and average presses per minute with keyboard activity. One character can take several presses.
-- **Heatmap** is off by default. Enable keyboard counting and the heatmap in 键鼠统计. Hover over a key or click it to see its frequency. Earlier totals cannot be split into keys retroactively.
-- **Mouse** separates left, middle and right clicks, wheel steps and estimated pointer travel in pixels. Explore the hourly charts or expand an app to compare input counts.
+## At the edge of the screen
 
-## Where did the day go?
+<img src="docs/images/dock.gif" width="330" alt="The edge strip opening into a panel">
 
-Xi groups recognized processes by app. Expand an entry to see foreground duration, switches and input counts. A daily limit sends a reminder and keeps the app running.
+The blue strip shows CPU load and the purple strip shows memory use. Hover to open the panel and scroll to switch views.
 
-Compare work and entertainment across 24 hours, check late-night use and explore the 52-week activity calendar and personal records. Focus time estimates continuous use of an app for at least 30 minutes. Compare periods or export daily totals as CSV.
-
-## On the desktop
-
-<img src="docs/images/dock.gif" alt="An edge strip expanding into a panel" width="330">
-
-Hover over the edge strip to expand it. Blue shows CPU and purple shows memory. Scroll to switch views or pin the panel. Choose tray-only mode to hide the widget entirely.
-
-**Taskbar monitoring** is optional. Choose A for a single line, B for two compact rows (default on first use) or C for small gauges. Reorder metrics and choose a transparent, translucent or pill background. The overlay can hide when space is limited.
+For a clear desktop, choose tray-only mode. You can still show selected metrics in the taskbar as a single line, two compact rows or small gauges.
 
 ![Taskbar options](docs/images/taskbar.png)
 
-## Understanding spikes
+## A brief spike or a busy afternoon?
 
-![CPU and memory averages and peaks](docs/images/trends.png)
+Solid lines show averages and dashed lines show peaks. Click an hour to see what happened minute by minute.
 
-Solid lines show interval averages and dashed lines show sample peaks. A brief 100% reading can coexist with a 53% hourly average. Drill down to minutes. Gaps indicate missing readings.
+![CPU and memory trends](docs/images/trends.png)
 
-Check network totals, Windows app traffic history, disk usage, battery health and system events. CPU and GPU temperatures, fans and NVMe health depend on driver and device support. A dash means unavailable.
+You can also check app traffic, disk usage, battery wear, system events and CPU or GPU temperatures on supported hardware.
 
-## Local data and overhead
+## Get started
 
-Collection starts on first launch. Xi can store app paths, process identifiers, activity times and input counts locally in `%LOCALAPPDATA%\XiMonitor`. It does not store typed text, key sequences, window titles or pointer trails. The database has no extra encryption. Settings allow moving it to another folder. Use Xi only with the device user's consent.
+[Download the portable ZIP](https://github.com/NyyCui/Xi/releases/latest/download/Xi-win-x64.zip) for Windows 10 version 2004 or later, including Windows 11 x64. Extract the entire archive and run `Xi.exe`. The interface is in Simplified Chinese. Right-click the tray icon to pause or quit.
 
-The C++ collector runs separately from the on-demand WinUI 3 dashboard. One local test per mode used simulated input, 4 seconds of warm-up and 20 seconds of sampling. Values below are final working sets, not memory limits.
+Xi starts collecting local statistics on first launch. The optional heatmap stores daily counts per key. Xi does not save typed text or key sequences. [Privacy details](docs/PRIVACY.md)
 
-| Tray | Edge strip | Panel | Taskbar |
-| --- | --- | --- | --- |
-| 21.45 MiB | 19.18 MiB | 20.36 MiB | 28.57 MiB |
+## Development
 
-The separate dashboard reached about 335 MiB during a 12-page light/dark test with screenshot capture. This measures a test peak, not idle usage. Hardware and settings affect results.
+The C++ collector runs in the background. The WinUI 3 dashboard starts on demand.
 
-## Project links
-
-The following guides are in Chinese.
-
-[Guide](docs/GUIDE.md) · [Privacy](docs/PRIVACY.md) · [Build](docs/BUILD.md) · [Architecture](docs/ARCHITECTURE.md) · [FAQ](docs/FAQ.md) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
-
-[GNU GPL v3](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[Guide](docs/GUIDE.md) · [FAQ](docs/FAQ.md) · [Build and benchmarks](docs/BUILD.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
