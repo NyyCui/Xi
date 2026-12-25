@@ -1,0 +1,218 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using System.Runtime.InteropServices;
+
+namespace Xi;
+
+public partial class App
+{
+    async void AppInfo(SoftwareUse a)
+    {
+        if (openDialog != null || closed || moving) return;
+        try { await ShowDetails(a); }
+        catch (COMException) { if (!closed) Info("应用详情", Empty("请关闭当前对话框后重试。")); }
+    }
+
+    // Keep native modal focus, Escape, backdrop and transitions. Only this
+    // dialog uses the larger surface, with the dismissal action in the header.
+    async Task ShowDetails(SoftwareUse app, string? captureId = null)
+    {
+        var (dialog, layout, close) = DialogFrame(app.Product.Title + "使用详情");
+        var labels = Col(1);
+        var name = Text(app.Product.Title, 21, true);
+        ToolTipService.SetToolTip(name, app.Product.Title);
+        labels.Children.Add(name);
+        string subtitle = app.Product == SoftwareCatalog.Unknown ? DetailPeriod() : app.Category.Name + "  ·  " + DetailPeriod();
+        labels.Children.Add(Text(subtitle, 12, false, Sub));
+        var icon = SoftwareIcon(app.Product.Path, app.Product.Title, 42, immediate: true);
+        var top = Pair(Leading(icon, labels), close);
+        layout.Children.Add(top);
+        var summary = new Border();
+        layout.RowDefinitions.Insert(1, new() { Height = GridLength.Auto });
+        Grid.SetRow(summary, 1);
+        layout.Children.Add(summary);
+        var viewer = new ScrollViewer
+        {
+            HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, IsTabStop = false
+        };
+        Grid.SetRow(viewer, 2);
+        layout.Children.Add(viewer);
+
+        var series = LastActivity(app);
+        var live = Col(2);
+        int current = 0;
+        (bool Slim, bool Short, bool Tiny)? previous = null;
+        Action<int, bool>? showTab = null;
+        string[] tabs = app.Product == SoftwareCatalog.Unknown
+            ? ["进程明细", "活跃记录"] : ["进程明细", "活跃记录", "正在运行"];
+        var buttons = new Button[tabs.Length];
+        void Fit()
+        {
+            layout.Width = Math.Clamp(root.ActualWidth - 46, 220, 602);
+            layout.MaxHeight = Math.Clamp(root.ActualHeight - 52, 176, 628);
+            bool slim = layout.Width < 525;
+            bool shortView = layout.MaxHeight < (root.ActualWidth < 410 ? 580 : 477);
+            // Constrain the whole surface. A fixed ScrollViewer height inside
+            // a shorter star row leaves the last rows unreachable.
+            double targetHeight = slim ? 523 : app.Members.Count > 2 ? 562 : 505;
+            layout.Height = shortView ? double.NaN : Math.Min(targetHeight, layout.MaxHeight);
+            if (previous == (slim, shortView, root.ActualWidth < 410)) return;
+            previous = (slim, shortView, root.ActualWidth < 410);
+            int gap = slim ? 17 : 24;
+            top.Margin = new Thickness(gap, 19, gap - 6, 17);
+            var body = Col(0);
+            body.Margin = new Thickness(gap, 0, gap, 0);
+            body.Children.Add(UsageHero(app, series, slim));
+            body.Children.Add(DetailMetrics(app, slim));
+
+            var bar = Row();
+            bar.Spacing = slim ? 0 : 10;
+            var underline = new Border
+            {
+                BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Brush(DetailLine),
+                Child = bar, Margin = new Thickness(0, 0, 0, 10)
+            };
+            body.Children.Add(underline);
+            // On a desktop, tab labels and the close button stay in place while
+            // only the rows scroll. Very short windows scroll the summary as well.
+            var host = new Border { VerticalAlignment = VerticalAlignment.Top };
+            if (summary.Child is StackPanel oldSummary) oldSummary.Children.Clear();
+            if (viewer.Content is StackPanel oldBody) oldBody.Children.Clear();
+            summary.Child = null;
+            viewer.Content = null;
+            viewer.Margin = new Thickness(0, 0, 0, 14);
+            if (shortView)
+            {
+                body.Margin = new Thickness(gap, 0, gap, 0);
+                body.Children.Add(host);
+                viewer.Content = body;
+            }
+            else
+            {
+                summary.Child = body;
+                host.Margin = new Thickness(gap, 0, gap, 0);
+                viewer.Content = host;
+            }
+            var titles = new TextBlock[tabs.Length];
+            var marks = new Border[tabs.Length];
+            void Select(int index, bool animate)
+            {
+                current = index;
+                for (int i = 0; i < tabs.Length; i++)
+                {
+                    bool selected = i == index;
+                    titles[i].Foreground = Brush(selected ? Accent : Sub);
+                    titles[i].FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+                    marks[i].Opacity = selected ? 1 : 0;
+                    AutomationProperties.SetItemStatus(buttons[i], selected ? "已选择" : "");
+                }
+                if (index == 0) host.Child = DetailMembers(app, slim);
+                else if (index == 1) host.Child = DetailHistory(app);
+                else
+                {
+                    host.Child = live;
+                    if (live.Children.Count == 0) _ = CurrentProcesses(app.Product, live, slim);
+                }
+                if (!shortView) viewer.ChangeView(null, 0, null, true);
+                if (animate) Reveal(host, true);
+            }
+            for (int i = 0; i < tabs.Length; i++)
+            {
+                int slot = i;
+                var panel = Col(0);
+                var label = Row(titles[i] = Text(tabs[i], slim ? 13 : 14, true));
+                label.Spacing = 5;
+                if (i == 0 && !slim)
+                {
+                    label.Children.Add(new Border
+                    {
+                        Padding = new Thickness(6, 1, 6, 1), Background = Brush(Dark ? "354359" : "EAF0F9"),
+                        CornerRadius = new CornerRadius(6), Child = Text(app.Members.Count.ToString(), 11, true, Sub)
+                    });
+                }
+                var button = buttons[i] = Flat(label, () => { if (current != slot) Select(slot, true); }, tabs[i]);
+                button.Padding = new Thickness(slim ? 5 : 8, 5, slim ? 5 : 8, 5);
+                button.MinWidth = 0;
+                button.Height = 36;
+                panel.Children.Add(button);
+                var mark = marks[i] = new Border
+                {
+                    Height = 3, Margin = new Thickness(8, 2, 8, 0), CornerRadius = new CornerRadius(2),
+                    Background = Brush(Accent)
+                };
+                panel.Children.Add(mark);
+                bar.Children.Add(panel);
+            }
+            live = Col(2);
+            showTab = Select;
+            Select(current, false);
+        }
+        void Resized(object sender, SizeChangedEventArgs args) => Fit();
+        var opened = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        dialog.Opened += (_, _) => opened.TrySetResult(true);
+        Fit();
+        root.SizeChanged += Resized;
+        openDialog = dialog;
+        try
+        {
+            var pending = dialog.ShowAsync();
+            if (captureId != null)
+            {
+                try
+                {
+                    await opened.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                    await Task.Delay(475);
+                    if (viewer.ScrollableWidth > 1 || layout.ActualWidth > root.ActualWidth || layout.ActualHeight > root.ActualHeight)
+                        throw new Exception("Application details overflow");
+                    await Capture(captureId, layout);
+                    if (captureId == "detail-compact")
+                    {
+                        win.AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(482 * Scale), (int)(570 * Scale)));
+                        await Task.Delay(340);
+                        if (previous?.Slim != true || viewer.ScrollableWidth > 1) throw new Exception("Narrow details layout failed");
+                        await Capture("detail-slim", layout);
+                    }
+                    if (captureId == "detail-1")
+                    {
+                        double height = layout.ActualHeight;
+                        showTab!(1, true);
+                        await Task.Delay(230);
+                        await Capture("detail-history", layout);
+                        if (tabs.Length > 2)
+                        {
+                            showTab(2, true);
+                            if (liveSample is { } running) await running;
+                            await Task.Delay(230);
+                            if (live.Children.Count < 2) throw new Exception("Current processes did not load");
+                            await Capture("detail-running", layout);
+                        }
+                        if (previous?.Short == false && Math.Abs(layout.ActualHeight - height) > 1)
+                            throw new Exception("Details changed height");
+                        showTab(0, false);
+                    }
+                }
+                finally { dialog.Hide(); }
+            }
+            await pending;
+        }
+        finally
+        {
+            root.SizeChanged -= Resized;
+            openDialog = null;
+            if (!closed)
+            {
+                // Release event-bound controls when the popup leaves the tree.
+                showTab = null;
+                Array.Clear(buttons);
+                live.Children.Clear();
+                summary.Child = null;
+                viewer.Content = null;
+                layout.Children.Clear();
+                dialog.Content = null;
+            }
+        }
+    }
+}

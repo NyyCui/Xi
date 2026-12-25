@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup>
+<OutputType>WinExe</OutputType>
+<TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+<ApplicationManifest>app.manifest</ApplicationManifest>
+<ApplicationIcon>..\Core\Xi.ico</ApplicationIcon>
+<UseWinUI>true</UseWinUI>
+<WindowsPackageType>None</WindowsPackageType>
+<RuntimeIdentifier>win-x64</RuntimeIdentifier>
+<PlatformTarget>x64</PlatformTarget>
+<Nullable>enable</Nullable>
+<ImplicitUsings>enable</ImplicitUsings>
+<!-- WinRT can construct async and collection projections at runtime. Keep all
+     interop code and let the SDK supply the complete native runtime. -->
+<PublishTrimmed>false</PublishTrimmed>
+<AssemblyName>XiCenter</AssemblyName>
+</PropertyGroup>
+<PropertyGroup Condition="'$(XiPortable)' == 'true'">
+  <DefineConstants>$(DefineConstants);XI_PORTABLE</DefineConstants>
+  <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+  <PublishSingleFile>false</PublishSingleFile>
+  <PublishReadyToRun>false</PublishReadyToRun>
+  <DebugType>None</DebugType>
+  <DebugSymbols>false</DebugSymbols>
+  <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
+</PropertyGroup>
+<!-- WinUI writes the compiled XAML and resource index to TargetDir at build time. -->
+<Target Name="PublishXiResources" AfterTargets="Publish" Condition="'$(XiPortable)' == 'true'">
+  <Copy SourceFiles="$(TargetDir)App.xbf;$(TargetDir)$(AssemblyName).pri"
+        DestinationFolder="$(PublishDir)" />
+</Target>
+<ItemGroup>
+<PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="1.8.260803003" />
+<PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.9457" />
+<PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.9" />
+<PackageReference Include="SQLitePCLRaw.provider.winsqlite3" Version="2.1.11" />
+<PackageReference Include="System.Diagnostics.EventLog" Version="10.0.9" />
+</ItemGroup>
+</Project>

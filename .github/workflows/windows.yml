@@ -1,0 +1,61 @@
+name: Windows x64
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Check statistics and input models
+        shell: pwsh
+        run: |
+          ./tests/analytics.ps1
+          ./tests/heatmap.ps1
+          ./tests/sensors.ps1
+      - name: Build and verify portable archive
+        shell: pwsh
+        run: |
+          ./package.ps1
+          $zip = Get-Item Xi-Portable-x64.zip
+          $check = Join-Path $env:RUNNER_TEMP 'xi-check'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $check
+          if (!(Test-Path "$check/Xi/Xi.exe") -or !(Test-Path "$check/Xi/runtime/XiCenter.exe")) { throw 'Incomplete package' }
+          if (Get-ChildItem $check -Recurse -File | Where-Object Name -Match 'AnalyticsTest|\.db($|-)|\.ini$|\.pdb$|\.csv$') { throw 'Unexpected payload' }
+          $name = 'Xi-win-x64.zip'
+          Move-Item -LiteralPath $zip.FullName -Destination $name
+          "$((Get-FileHash $name).Hash)  $name" | Set-Content SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Xi-win-x64
+          path: |
+            Xi-win-x64.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+  prerelease:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Xi-win-x64
+      - name: Publish beta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" Xi-win-x64.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "汐 $GITHUB_REF_NAME" --notes "Windows x64，完整解压后运行 Xi.exe。默认在本机统计前台应用、键鼠次数和资源占用。请先阅读仓库中的隐私说明。"
