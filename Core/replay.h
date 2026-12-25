@@ -7,7 +7,7 @@ namespace replay
 {
 struct Counter
 {
-    U born, cpu;
+    U born, cpu, rd = 0, wr = 0;
 };
 struct Frame
 {
@@ -59,7 +59,7 @@ int share(const Frame &before, DWORD pid, Counter current, U capacity)
 
 // SystemProcessInformation lists all PIDs, their start/user/kernel times
 // and working sets in one call. Bound the transient buffer even on hosts
-// with unusually many threads. Fall back to the old snapshot on API failure.
+// with unusually many threads. Back off on API failure.
 bool read(Frame &frame, SnapshotMap *groups)
 {
     static auto query = reinterpret_cast<decltype(&NtQuerySystemInformation)>(
@@ -110,7 +110,12 @@ bool read(Frame &frame, SnapshotMap *groups)
             static_assert(offsetof(SYSTEM_PROCESS_INFORMATION, ImageName) == 56);
             U times[3];
             memcpy(times, row.Reserved1 + 24, sizeof(times));
-            Counter counter{times[0], times[1] + times[2]};
+            // x64 IO_COUNTERS at the tail of SYSTEM_PROCESS_INFORMATION.
+            static_assert(offsetof(SYSTEM_PROCESS_INFORMATION, Reserved7) == 208);
+            IO_COUNTERS transfers{};
+            static_assert(sizeof(transfers) == sizeof(row.Reserved7));
+            memcpy(&transfers, row.Reserved7, sizeof(transfers));
+            Counter counter{times[0], times[1] + times[2], transfers.ReadTransferCount, transfers.WriteTransferCount};
             if (counter.born && counter.born <= frame.fileTime)
             {
                 frame.counters.emplace(pid, counter);
@@ -122,7 +127,20 @@ bool read(Frame &frame, SnapshotMap *groups)
                     Snapshot item{};
                     item.image = {W(name.Buffer, name.Length / sizeof(wchar_t)), pid, counter.born};
                     item.ram = row.WorkingSetSize;
-                    item.cpu = counter.cpu / 10000; // lifetime milliseconds for legacy snapshots
+                    item.cpu = counter.cpu / 10000;
+                    item.read = counter.rd;
+                    item.write = counter.wr;
+                    auto before = previous.counters.find(pid);
+                    if (before != previous.counters.end() && before->second.born == counter.born)
+                    {
+                        item.rdDelta = counter.rd - min(counter.rd, before->second.rd);
+                        item.wrDelta = counter.wr - min(counter.wr, before->second.wr);
+                    }
+                    else if (counter.born >= previous.fileTime)
+                    {
+                        item.rdDelta = counter.rd;
+                        item.wrDelta = counter.wr;
+                    }
                     item.share = share(previous, pid, counter, capacity);
                     item.foreground = pid == foreground;
                     auto &group = (*groups)[item.image.name];
@@ -146,24 +164,19 @@ bool read(Frame &frame, SnapshotMap *groups)
     return self != frame.counters.end() && self->second.born == ownBirth;
 }
 
-void enrich(Snapshot &item, bool legacy)
+void enrich(Snapshot &item)
 {
     sensors::Handle process{OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, item.image.pid)};
     FILETIME born, end, kernel, user;
     if (!process || !GetProcessTimes(process.h, &born, &end, &kernel, &user) || fileTicks(born) != item.image.born)
         return;
     item.image.path = executablePath(process.h);
-    IO_COUNTERS io{};
-    if (legacy && GetProcessIoCounters(process.h, &io))
-    {
-        item.read = io.ReadTransferCount;
-        item.write = io.WriteTransferCount;
-    }
+
 }
 
 // Preserve the full working set and CPU totals for browser-style applications
 // while bounding storage to eight individual PIDs and one remainder per name.
-vector<Snapshot> selectRows(SnapshotMap &groups, bool routine, bool resolve = true)
+vector<Snapshot> selectRows(SnapshotMap &groups, bool resolve = true)
 {
     vector<SnapshotGroup *> ranked;
     for (auto &[name, group] : groups)
@@ -175,7 +188,7 @@ vector<Snapshot> selectRows(SnapshotMap &groups, bool routine, bool resolve = tr
         return n;
     };
     vector<Snapshot> rows;
-    auto append = [&](SnapshotGroup &group, bool legacy) {
+    auto append = [&](SnapshotGroup &group) {
         auto &items = group.instances;
         const size_t n = min<size_t>(8, items.size());
         partial_sort(items.begin(), items.begin() + n, items.end(), [](const Snapshot &a, const Snapshot &b) {
@@ -185,37 +198,37 @@ vector<Snapshot> selectRows(SnapshotMap &groups, bool routine, bool resolve = tr
         for (size_t i = 0; i < items.size(); ++i)
         {
             auto &item = items[i];
-            if (resolve && (legacy || i < n))
-                enrich(item, legacy);
+            if (resolve && i < n)
+                enrich(item);
             if (i < n)
                 rows.push_back(item);
             else
             {
                 extra.share += item.share;
                 extra.ram += item.ram;
+                extra.cpu += item.cpu;
+                extra.read += item.read;
+                extra.write += item.write;
+                extra.rdDelta += item.rdDelta;
+                extra.wrDelta += item.wrDelta;
             }
         }
         if (items.size() > n)
             rows.push_back(move(extra));
     };
-    const size_t count = top(routine ? 10 : 5, [](auto &group) { return group.ram; });
-    vector<SnapshotGroup *> memory(ranked.begin(), ranked.begin() + count);
-    size_t busy = top(5, [](auto &group) { return group.share; });
-    for (size_t i = 0; i < busy; ++i)
-    {
-        auto *group = ranked[i];
-        if (group->share && find(memory.begin(), memory.end(), group) == memory.end())
-            append(*group, false);
-    }
-    for (size_t i = 0; i < memory.size(); ++i)
-    {
-        auto *group = memory[i];
-        if (i < 5 || (group->share && find(ranked.begin(), ranked.begin() + busy, group) != ranked.begin() + busy))
-            append(*group, routine);
-        else if (resolve)
-            for (auto &item : group->instances)
-                enrich(item, true);
-    }
+    vector<SnapshotGroup *> selected;
+    auto include = [&](size_t limit, auto key) {
+        const size_t n = top(limit, key);
+        for (size_t i = 0; i < n; ++i)
+            if (key(*ranked[i]) && find(selected.begin(), selected.end(), ranked[i]) == selected.end())
+                selected.push_back(ranked[i]);
+    };
+    include(10, [](auto &g) { return g.ram; });
+    include(5, [](auto &g) { return g.share; });
+    include(5, [](auto &g) { return g.rdDelta; });
+    include(5, [](auto &g) { return g.wrDelta; });
+    for (auto *group : selected)
+        append(*group);
     return rows;
 }
 
@@ -245,8 +258,8 @@ bool saveRows(const vector<Snapshot> &rows, time_t stamp, U span, int reason)
               sqlite3_bind_int64(st, 1, stamp) == SQLITE_OK && sqlite3_step(st) == SQLITE_DONE;
     sqlite3_finalize(st);
     st = nullptr;
-    ok = ok && sqlite3_prepare_v2(db, "INSERT INTO replay(t,span_ms,app,pid,cpu,ram,fg,path,reason)"
-                                     " VALUES(?,?,?,?,?,?,?,?,?)", -1, &st, nullptr) == SQLITE_OK;
+    ok = ok && sqlite3_prepare_v2(db, "INSERT INTO replay(t,span_ms,app,pid,cpu,ram,fg,path,reason,cpu_ms,rd,wr,rd_delta,wr_delta)"
+                                     " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &st, nullptr) == SQLITE_OK;
     for (auto &item : rows)
     {
         if (!ok)
@@ -260,7 +273,10 @@ bool saveRows(const vector<Snapshot> &rows, time_t stamp, U span, int reason)
              (image.path.empty() || image.path.size() > 1024
                   ? sqlite3_bind_null(st, 8)
                   : sqlite3_bind_text16(st, 8, image.path.c_str(), -1, SQLITE_STATIC)) == SQLITE_OK &&
-             sqlite3_bind_int(st, 9, reason) == SQLITE_OK && sqlite3_step(st) == SQLITE_DONE;
+             sqlite3_bind_int(st, 9, reason) == SQLITE_OK && sqlite3_bind_int64(st, 10, item.cpu) == SQLITE_OK &&
+             sqlite3_bind_int64(st, 11, item.read) == SQLITE_OK && sqlite3_bind_int64(st, 12, item.write) == SQLITE_OK &&
+             sqlite3_bind_int64(st, 13, item.rdDelta) == SQLITE_OK && sqlite3_bind_int64(st, 14, item.wrDelta) == SQLITE_OK &&
+             sqlite3_step(st) == SQLITE_DONE;
     }
     sqlite3_finalize(st);
     if (ok && trim(stamp) && sql("COMMIT"))
@@ -287,18 +303,13 @@ void sample(U now, int cpu, int ram)
             event(L"性能回溯暂时无法读取进程");
         previous = {};
         retryAfter = now + 30000;
-        if (cfg.history && (!lastRoutine || now - lastRoutine >= 300000))
-        {
-            lastRoutine = now;
-            capture(false);
-        }
         return;
     }
     if (write)
     {
         const auto stamp = time_t((frame.fileTime - 116444736000000000ULL) / 10000000);
         const U span = (frame.clock - previous.clock + 5000) / 10000;
-        auto rows = selectRows(groups, plan.routine && cfg.history);
+        auto rows = selectRows(groups);
         if (plan.reason)
             lastWrite = now;
         if (!saveRows(rows, stamp, span, plan.reason))
@@ -310,11 +321,7 @@ void sample(U now, int cpu, int ram)
         else
             retryAfter = 0;
         if (plan.routine)
-        {
             lastRoutine = now;
-            if (cfg.history && !saveSnapshot(groups, false, stamp))
-                event(L"进程快照未能写入");
-        }
     }
     previous = move(frame);
 }

@@ -100,7 +100,7 @@ public partial class App
     {
         moving = true;
         version++;
-        var pending = Task.WhenAll(workerTail, replayTail, databaseTask ?? Task.CompletedTask, (Task?)pendingComparison ?? Task.CompletedTask);
+        var pending = Task.WhenAll(workerTail, detailReadTail, databaseTask ?? Task.CompletedTask, (Task?)pendingComparison ?? Task.CompletedTask);
         ResetLedger();
         StopLoading();
         if (pending != null)

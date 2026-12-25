@@ -101,7 +101,7 @@ public partial class App
         var body = Col(8);
         body.Children.Add(Kv("累计 CPU 时间", Time(group.Cpu)));
         body.Children.Add(Kv("累计读取 / 写入", Size(group.Read) + " / " + Size(group.Written)));
-        body.Children.Add(Batch(group.Members, 10, (r, _) =>
+        body.Children.Add(Batch(group.Members, 10, (r, index) =>
         {
             var item = Col(3);
             var name = Text(r.Image.Label, 13, true);
@@ -111,33 +111,9 @@ public partial class App
             var io = Text($"CPU {Time(r.Cpu)}  ·  读 {Size(r.Read)}  ·  写 {Size(r.Written)}", 12, false, Sub);
             io.TextWrapping = TextWrapping.Wrap;
             item.Children.Add(io);
-            return item;
+            return DialogListRow(item,index,6);
         }));
         return body;
     }
-    async void OpenSnapshot(object stamp, object alert)
-    {
-        int revision = version;
-        try
-        {
-            bool modern = SoftwareLedger.HasImages(db, "snapshot");
-            string fields = modern ? "p.path,p.pid,p.born" : "NULL,NULL,NULL";
-            string join = modern ? "LEFT JOIN process_image p ON p.id=s.image_id" : "";
-            var rows = Query($"SELECT s.app,s.ram,s.cpu,s.rd,s.wr,{fields} FROM snapshot s {join} WHERE s.t=$p0 AND s.alert=$p1", stamp, alert);
-            var groups = await Task.Run(() => ResourceGroups(rows.Select(x =>
-            {
-                string exe = x[0].ToString() ?? "";
-                var identity = catalog.Identify(exe, x[5] as string, historical: x[5] is DBNull);
-                return new ResourceItem(new(exe, (int)L(x[6]), L(x[7]), identity), L(x[1]), L(x[2]), L(x[3]), L(x[4]));
-            })));
-            if (closed || revision != version) return;
-            var panel = Col(10);
-            var note = Text("仅汇总本次快照已采集的进程，CPU 与读写为进程累计值。", 12, false, Sub);
-            note.TextWrapping = TextWrapping.Wrap;
-            panel.Children.Add(note);
-            panel.Children.Add(ResourceRanking(groups));
-            Info("工作集快照", panel);
-        }
-        catch (Exception) { if (!closed && revision == version) Info("快照", Empty("无法读取快照。")); }
-    }
+
 }

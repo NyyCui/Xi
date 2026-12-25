@@ -86,8 +86,13 @@ public partial class App
         {
             var rows = Query($"SELECT t FROM events WHERE {filter} AND rowid<={perf.LastEvent} AND kind='网卡断开' ORDER BY t DESC LIMIT 100");
             var stack = Col();
-            stack.Children.Add(Empty("所有受监控物理网卡都已断开时记一次，最多显示最近 100 次。"));
-            foreach (var row in rows) stack.Children.Add(Kv("网卡断开", Local(row[0]).ToString("yyyy-MM-dd   HH:mm:ss")));
+            stack.Tag = "Xi.Distribution";
+            stack.Children.Add(DialogSummary("全部物理网卡断开", $"{interruptions:N0} 次", $"最近 {rows.Count} 条记录"));
+            stack.Children.Add(Batch(rows,12,(row,index) =>
+            {
+                var when = Local(row[0]);
+                return DialogListRow(Kv(when.ToString("yyyy-MM-dd  ddd"),when.ToString("HH:mm:ss")),index);
+            }));
             Info("连接中断", stack, icons[5]);
         });
         disconnect.IsEnabled = interruptions > 0;

@@ -14,6 +14,9 @@
      interop code and let the SDK supply the complete native runtime. -->
 <PublishTrimmed>false</PublishTrimmed>
 <AssemblyName>XiCenter</AssemblyName>
+<Version Condition="'$(XiReleaseVersion)' == ''">1.2.0</Version>
+<Version Condition="'$(XiReleaseVersion)' != ''">$(XiReleaseVersion)</Version>
+<IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
 </PropertyGroup>
 <PropertyGroup Condition="'$(XiPortable)' == 'true'">
   <DefineConstants>$(DefineConstants);XI_PORTABLE</DefineConstants>

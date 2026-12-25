@@ -63,8 +63,6 @@ bool ensureImageSchema()
     if (sql("CREATE TABLE IF NOT EXISTS process_image(id INTEGER PRIMARY KEY, path TEXT NOT NULL,"
             "pid INTEGER NOT NULL, born INTEGER NOT NULL, UNIQUE(path,pid,born))") &&
         (hasColumn("SELECT image_id FROM usage LIMIT 0") || sql("ALTER TABLE usage ADD COLUMN image_id INTEGER")) &&
-        (hasColumn("SELECT image_id FROM snapshot LIMIT 0") ||
-         sql("ALTER TABLE snapshot ADD COLUMN image_id INTEGER")) &&
         sql("COMMIT"))
         return true;
     sql("ROLLBACK");

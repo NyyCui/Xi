@@ -105,6 +105,43 @@ public partial class App
         return (dialog, layout, close);
     }
 
+    // Shared rhythm for summaries and paged rows in detail popups.
+    Border DialogSummary(string caption, string value, string context)
+    {
+        var main = Col(4);
+        main.Children.Add(Text(caption, 12, false, Sub));
+        var total = Text(value, 19, true);
+        total.TextWrapping = TextWrapping.Wrap;
+        total.TextTrimming = TextTrimming.None;
+        main.Children.Add(total);
+        var note = HeatmapNote(context, Sub);
+        note.MaxWidth = 140;
+        note.TextAlignment = TextAlignment.Right;
+        var content = Pair(main, note);
+        content.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        content.SizeChanged += (_,e) =>
+        {
+            bool stacked = e.NewSize.Width < 310;
+            Grid.SetRow(note,stacked ? 1 : 0);
+            Grid.SetColumn(note,stacked ? 0 : 1);
+            note.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            note.Margin = new Thickness(0,stacked ? 4 : 0,0,0);
+        };
+        return new Border
+        {
+            Child = content, Padding = new Thickness(16, 11, 16, 11),
+            Background = Dark ? DetailGradient("233651", "213049") : DetailGradient("EAF3FF", "F3F8FF"),
+            CornerRadius = new CornerRadius(10)
+        };
+    }
+
+    Border DialogListRow(UIElement child, int index, double inset = 8) => new()
+    {
+        Child = child, Padding = new Thickness(0,inset,0,inset),
+        BorderBrush = Brush(DetailLine), BorderThickness = new Thickness(0,index == 0 ? 0 : 1,0,0)
+    };
+
     async void Info(string title, UIElement body, string glyph = "\uE946")
     {
         if (closed || moving || openDialog != null) return;
@@ -123,7 +160,6 @@ public partial class App
         var heading = Text(title, 18, true);
         heading.TextWrapping = TextWrapping.Wrap;
         var header = Pair(Leading(mark, heading), close);
-        header.Padding = new Thickness(20, 18, 16, 14);
         header.BorderBrush = Brush(DetailLine);
         header.BorderThickness = new Thickness(0, 0, 0, 1);
         layout.Children.Add(header);
@@ -133,19 +169,28 @@ public partial class App
             paragraph.TextWrapping = TextWrapping.Wrap;
             paragraph.TextTrimming = TextTrimming.None;
         }
-        var inset = new Border { Child = body, Margin = new Thickness(21, 0, 23, 0) };
+        var inset = new Border { Child = body };
         var scroll = new ScrollViewer
         {
             HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = inset,
-            Margin = new Thickness(0, 15, 0, 20), IsTabStop = false
+            IsTabStop = false
         };
         Grid.SetRow(scroll, 1);
         layout.Children.Add(scroll);
         void Fit()
         {
-            layout.Width = Math.Clamp(root.ActualWidth - 46, 220, notice ? 414 : 548);
-            layout.MaxHeight = Math.Clamp(root.ActualHeight - 52, 170, 590);
+            bool compact = root.ActualWidth < 500;
+            bool shortView = root.ActualHeight < 460;
+            bool list = body is FrameworkElement { Tag: "Xi.Distribution" };
+            int gutter = compact ? 14 : 24;
+            mark.Visibility = root.ActualWidth < 365 || shortView ? Visibility.Collapsed : Visibility.Visible;
+            heading.FontSize = compact ? 16 : 18;
+            header.Padding = new Thickness(gutter,shortView ? 8 : 18,gutter-5,shortView ? 8 : 16);
+            inset.Margin = new Thickness(gutter,0,gutter+3,0);
+            scroll.Margin = new Thickness(0,shortView ? 10 : 18,0,shortView ? 12 : 21);
+            layout.Width = Math.Clamp(root.ActualWidth - (compact ? 30 : 50), 220, notice ? 430 : list ? 600 : 574);
+            layout.MaxHeight = Math.Clamp(root.ActualHeight - (shortView ? 32 : 54), 170, list ? 644 : 614);
             if (body is FrameworkElement { Tag: "Xi.Replay" }) layout.Height = layout.MaxHeight;
         }
         var pending = PresentDialog(dialog, layout, Fit, () => inset.Child = null);

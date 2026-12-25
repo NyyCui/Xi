@@ -2,7 +2,7 @@ using Microsoft.Data.Sqlite;
 
 namespace Xi;
 
-internal sealed record ProcessImage(string Exe, int Pid, long Born, Software Software)
+internal sealed record ProcessImage(string Exe, int Pid, long Born, Software Software, string? RecordedPath = null)
 {
     public string Label => Exe.Length == 0 ? "未记录进程" : Pid > 0 ? $"{Exe}  ·  PID {Pid}" : Exe + "  ·  历史汇总";
 }
@@ -91,7 +91,7 @@ internal sealed class SoftwareLedger : UseTotals
             if (!groups.TryGetValue(product.Key, out var group))
                 groups.Add(product.Key, group = new(product));
             if (product.Priority > group.Product.Priority) group.Product = product;
-            var part = new ProcessUse(new(exe, pid, born, product));
+            var part = new ProcessUse(new(exe, pid, born, product, path));
             group.Members.Add(part);
             return (group, part);
         }

@@ -29,6 +29,10 @@
 
 扩展验证可运行 ./tests/analytics.ps1、./tests/extras.ps1 和 ./tests/sensors.ps1。附加 -InspectShell 可让 extras.ps1 只读查询主任务栏并试运行离屏窗口。使用新的隔离解压目录运行 ./tests/core.ps1 后，可运行 ./tests/features.ps1 验证设置搜索、三种样式、每日限额、导出和估算。./tests/bench.ps1 -Mode tray 和 -Mode task 分别测仅托盘和任务栏（离屏显示、实际定位和硬件读取），不注册全局输入、不使用用户数据。
 
+## 版本与功能测试
+
+本地构建使用 XiCenter.csproj 中的版本号。发布工作流从标签移除 v 前缀，将 XiReleaseVersion 传给打包脚本，再从 ZIP 内的 XiCenter.dll 核对产品版本。功能测试使用隔离样本验证按应用统计、小时弹窗、版本比较和更新失败重试，无需访问 GitHub。
+
 ## 性能回溯测试
 
 `./tests/replay_core.ps1` 检查进程身份与 CPU 差值、采样间隔、排行截断、事务回滚和快照清理。加上 `-LiveCheck` 可从系统读取进程并验证本机计数器，临时结果只写内存数据库。运行 `./tests/core.ps1` 后，再在同一全新隔离目录运行 `./tests/features.ps1`，检查快照排序、时间切换、历史兼容、关闭弹窗与页面滚动位置。

@@ -9,11 +9,11 @@ public partial class App
 {
     // A dialog may close or be folded while the icon catalog is resolving names.
     // Serialize only the SQLite reads; migration waits for the last queued reader.
-    Task replayTail = Task.CompletedTask;
-    Task<T> ReplayQuery<T>(Func<SqliteConnection,T> read)
+    Task detailReadTail = Task.CompletedTask;
+    Task<T> DetailQuery<T>(Func<SqliteConnection,T> read)
     {
         string folder = dir;
-        var previous = replayTail;
+        var previous = detailReadTail;
         var job = Task.Run(async () =>
         {
             try { await previous.ConfigureAwait(false); }
@@ -21,16 +21,16 @@ public partial class App
             using var reader = OpenReader(folder);
             return read(reader);
         });
-        replayTail = job;
+        detailReadTail = job;
         return job;
     }
 
-    const string ReplayHelp = "每 5 分钟记录一次，高负载时提高采样频率。保留近 30 天，最多 50 万条进程记录。";
+    const string ReplayHelp = "每 5 分钟记录 CPU、内存和进程读写，高负载时增加采样。保留近 30 天，最多 50 万条进程记录。";
     UIElement ReplayPanel()
     {
         bool appsOn = Opt("Apps",1) != 0;
         var toggle = new ToggleSwitch {
-            IsOn = appsOn && Opt("Replay") != 0, IsEnabled = appsOn,
+            IsOn = Opt("Replay") != 0, IsEnabled = appsOn || Opt("Replay") != 0,
             OnContent = "开", OffContent = "关", MinWidth = 85
         };
         AutomationProperties.SetName(toggle,"记录性能回溯");
@@ -39,13 +39,14 @@ public partial class App
         {
             note.Text = !appsOn ? "请先在设置中开启「记录前台应用与进程」。" :
                 toggle.IsOn ? "点选日曲线中的小时，展开有快照的分钟查看应用排行。" :
-                "开启后在本机记录进程名称、路径、CPU 和内存占用。" + ReplayHelp;
+                "开启后在本机记录进程名称、路径、CPU、内存和读写量。" + ReplayHelp;
         }
         Explain();
         toggle.Toggled += (_,_) =>
         {
             if ((Opt("Replay") != 0) != toggle.IsOn) Save("Replay", toggle.IsOn ? 1 : 0);
             toggle.IsOn = Opt("Replay") != 0;
+            toggle.IsEnabled = appsOn || toggle.IsOn;
             Explain();
         };
         var link = Flat(Text("最近快照  ›",13,true,Accent), RecentReplay,"查看所选时段最近的应用排行");
@@ -65,7 +66,7 @@ public partial class App
         replayPending = true;
         try
         {
-            var points = await ReplayQuery(reader => ReplayStore.Points(reader,from,until,24));
+            var points = await DetailQuery(reader => ReplayStore.Points(reader,from,until,24));
             if (closed || moving || revision != version || openDialog != null) return;
             if (points.Count == 0)
             {
@@ -78,7 +79,7 @@ public partial class App
         finally { replayPending = false; }
     }
 
-    static string Trigger(ReplayPoint p) => p.Legacy ? "工作集快照" : p.Reason switch
+    static string Trigger(ReplayPoint p) => p.Reason switch
     {
         1 => "CPU 高负载", 2 => "高内存", 3 => "CPU 与内存高负载", _ => "定时"
     };
@@ -101,43 +102,51 @@ public partial class App
         var caption = HeatmapNote("",Sub);
         var cpu = new Button { Content = "CPU" };
         var ram = new Button { Content = "内存" };
-        var sort = Row(cpu,ram);
+        var read = new Button { Content = "读取" };
+        var write = new Button { Content = "写入" };
+        Button[] buttons = [cpu,ram,read,write];
+        var sort = Row(cpu,ram,read,write);
         sort.Spacing = 4;
-        if (tiny) { host.Children.Add(stamp); host.Children.Add(sort); }
-        else host.Children.Add(Pair(stamp, sort));
+        List<ReplayGroup>? rows = null;
+        ReplayPoint selected = points[0];
+        int preference = memory ? 1 : 0;
+        for (int i=0;i<buttons.Length;i++)
+        {
+            var slot = i;
+            buttons[i].MinWidth = 0;
+            buttons[i].Padding = new Thickness(9,4,9,5);
+            buttons[i].Click += (_,_) => { preference = slot; Render(); };
+        }
+        host.Children.Add(stamp);
+        host.Children.Add(sort);
         host.Children.Add(caption);
         host.Children.Add(ranks);
         int request = 0;
-        List<ReplayGroup>? rows = null;
-        ReplayPoint selected = points[0];
-        cpu.Click += (_,_) => Sort(false);
-        ram.Click += (_,_) => Sort(true);
-        void Sort(bool byMemory)
-        {
-            memory = byMemory;
-            Render();
-        }
         void Render()
         {
-            bool byMemory = memory || selected.Legacy;
-            cpu.IsEnabled = !selected.Legacy;
-            cpu.Style = (Style)Resources[byMemory ? "DefaultButtonStyle" : "AccentButtonStyle"];
-            ram.Style = (Style)Resources[byMemory ? "AccentButtonStyle" : "DefaultButtonStyle"];
-            caption.Text = selected.Legacy ? "工作集快照只展示内存排行。" :
-                $"CPU 为采样前 {selected.SpanMs / 1000d:0.#} 秒的平均占用，内存为采样时的工作集。";
+            bool io = rows is {Count: > 0} && rows.All(g => g.ReadBytes.HasValue && g.WrittenBytes.HasValue);
+            int metric = preference > 1 && !io ? 0 : preference;
+            read.IsEnabled = write.IsEnabled = io;
+            for(int i=0;i<buttons.Length;i++)
+                buttons[i].Style = (Style)Resources[metric == i ? "AccentButtonStyle" : "DefaultButtonStyle"];
+            string span = $"{selected.SpanMs / 1000d:0.#} 秒";
+            caption.Text = metric > 1 ? $"采样前 {span}内的进程 I/O，包含文件、网络和设备读写。" :
+                $"CPU 为前 {span}的平均占用，内存为采样时的工作集。" +
+                (rows is {Count: > 0} && !io ? "这份快照没有读写数据。" : "");
             if (rows == null) return;
             ranks.Children.Clear();
             if (rows.Count == 0) { ranks.Children.Add(Empty("这份快照已过期或已被清理。")); return; }
-            var sorted = rows.OrderByDescending(g => byMemory ? g.Ram : g.Cpu).ToList();
-            double max = byMemory ? sorted[0].Ram : 100;
-            bool legacy = selected.Legacy;
-            if (!tiny && !legacy)
+            double Score(ReplayGroup g) => metric switch { 1=>g.Ram,2=>g.ReadBytes??0,3=>g.WrittenBytes??0,_=>g.Cpu };
+            var sorted = rows.OrderByDescending(Score).ToList();
+            double max = metric == 0 ? 100 : Score(sorted[0]);
+            if (!tiny)
             {
-                var titles = Pair(Text("应用",12,false,Sub), ReplayValues("CPU","内存",byMemory,true));
+                var titles = Pair(Text("应用",12,false,Sub), metric > 1 ?
+                    ReplayValues("读取","写入",metric == 3,true,true) : ReplayValues("CPU","内存",metric == 1,true));
                 titles.Margin = new Thickness(6,3,30,0);
                 ranks.Children.Add(titles);
             }
-            ranks.Children.Add(Batch(sorted, 5, (g,_) => ReplayRow(g,byMemory,legacy,max)));
+            ranks.Children.Add(Batch(sorted, 5, (g,_) => ReplayRow(g,metric,max > 0 ? Score(g)/max : 0)));
         }
         async void Read()
         {
@@ -151,8 +160,8 @@ public partial class App
             ranks.IsHitTestVisible = false;
             try
             {
-                bool order = memory || point.Legacy;
-                var query = ReplayQuery(reader => ReplayStore.Read(reader,point,catalog,order));
+                bool order = preference == 1;
+                var query = DetailQuery(reader => ReplayStore.Read(reader,point,catalog,order));
                 if (await Task.WhenAny(query,Task.Delay(180)) != query &&
                     !closed && !moving && !dismissingDialog && token == request && host.IsLoaded)
                 {
@@ -181,7 +190,7 @@ public partial class App
         return host;
     }
 
-    UIElement ReplayValues(string cpu,string ram,bool memory,bool heading = false)
+    UIElement ReplayValues(string cpu,string ram,bool memory,bool heading = false,bool io = false)
     {
         var numbers = Row();
         numbers.Spacing = 8;
@@ -192,39 +201,48 @@ public partial class App
             value.TextAlignment = TextAlignment.Right;
             numbers.Children.Add(value);
         }
-        Field(cpu,54,!memory);
+        Field(cpu,io ? 79 : 54,!memory);
         Field(ram,79,memory);
         return numbers;
     }
 
-    UIElement ReplayRow(ReplayGroup g, bool memory, bool legacy, double max)
+    UIElement ReplayRow(ReplayGroup g, int metric, double fraction)
     {
+        bool memory = metric == 1, io = metric > 1;
         static string Percent(double value) => value is > 0 and < .1 ? "<0.1%" : $"{value:F1}%";
-        string Values(double cpu,long ram) => legacy ? Size(ram) :
+        string Values(double cpu,long ram) =>
             memory ? $"{Size(ram)}  ·  {Percent(cpu)}" : $"{Percent(cpu)}  ·  {Size(ram)}";
-        string state = legacy ? "工作集" : g.Foreground ? "前台" : "后台";
+        string state = g.Foreground ? "前台" : "后台";
         string ink = LevelInk(memory ? 1 : 0);
         var title = Col(4);
         var name = Text(g.Product.Title,13,true);
         var label = Text(state,11,g.Foreground,g.Foreground ? Accent : Sub);
         title.Children.Add(Pair(name,label));
-        title.Children.Add(Meter(max > 0 ? (memory ? g.Ram : g.Cpu)/max : 0,ink,4));
-        var summary = Values(g.Cpu,g.Ram);
-        var value = legacy || tiny ? Text(summary,12,true,ink) : ReplayValues(Percent(g.Cpu),Size(g.Ram),memory);
+        title.Children.Add(Meter(fraction,ink,4));
+        var summary = io ? $"读 {Size(g.ReadBytes??0)}  ·  写 {Size(g.WrittenBytes??0)}" : Values(g.Cpu,g.Ram);
+        var value = tiny ? Text(summary,12,true,ink) : io ?
+            ReplayValues(Size(g.ReadBytes??0),Size(g.WrittenBytes??0),metric == 3,false,true) :
+            ReplayValues(Percent(g.Cpu),Size(g.Ram),memory);
         FrameworkElement line = tiny ? title : Pair(title,value);
         if (tiny) title.Children.Add(value);
         var head = Leading(SoftwareIcon(g.Product.Path,g.Product.Title,26,true),line);
         return Disclosure(head, g.Product.Title + " · " + summary, () =>
         {
-            var members = g.Members.OrderByDescending(p => memory ? p.Ram : p.Cpu).ToList();
+            var members = g.Members.OrderByDescending(p => metric switch {
+                1 => (double)p.Ram,2 => p.ReadBytes??0,3 => p.WrittenBytes??0,_ => p.Cpu }).ToList();
             return Batch(members,8,(p,_) =>
             {
                 var item = Col(2);
                 var exe = Text(p.Exe,12,true);
                 ToolTipService.SetToolTip(exe,p.Exe);
-                string id = p.Pid > 0 ? $"PID {p.Pid}" : legacy ? "历史汇总" : "其余进程合计";
+                string id = p.Pid > 0 ? $"PID {p.Pid}" : "其余进程合计";
                 item.Children.Add(Pair(exe,Text(id + (p.Foreground ? " · 前台" : ""),11,false,Sub)));
-                item.Children.Add(Text(legacy ? Size(p.Ram) : $"CPU {Percent(p.Cpu)}    内存 {Size(p.Ram)}",12,false,Sub));
+                item.Children.Add(Text($"CPU {Percent(p.Cpu)}    内存 {Size(p.Ram)}",12,false,Sub));
+                if (p.ReadBytes is long rd && p.WrittenBytes is long wr)
+                {
+                    item.Children.Add(HeatmapNote($"本次读取 {Size(rd)}   ·   写入 {Size(wr)}",Sub));
+                    item.Children.Add(HeatmapNote($"进程累计 CPU {Time(p.CpuMs??0)}   ·   读 {Size(p.TotalRead??0)}   ·   写 {Size(p.TotalWritten??0)}",Sub));
+                }
                 return item;
             });
         });
@@ -237,7 +255,7 @@ public partial class App
         int revision = version;
         try
         {
-            var points = await ReplayQuery(reader => ReplayStore.Points(reader,from,until));
+            var points = await DetailQuery(reader => ReplayStore.Points(reader,from,until));
             if (closed || moving || revision != version || openDialog != null) return;
             Info(slot, ReplayMinutesBody(title,exact,memory,values,points),"\uE9D9");
         }
@@ -292,7 +310,7 @@ public partial class App
                 var row = Col(4);
                 var name = Text(label,14,true);
                 bool has = shots.Length > 0;
-                var left = has ? Row(name,Text(shots[0].Legacy ? "内存快照" : $"{shots.Length} 份快照",11,true,Accent)) : Row(name);
+                var left = has ? Row(name,Text($"{shots.Length} 份快照",11,true,Accent)) : Row(name);
                 row.Children.Add(Pair(left,Text($"平均 {sample.Mean:F1}%",13,true,ink)));
                 row.Children.Add(Meter(sample.Mean / 100,ink,3));
                 row.Children.Add(HeatmapNote($"峰值 {sample.Peak}% · {Local(sample.At):HH:mm:ss}     最低 {sample.Low}%     采样 {sample.Count} 次",Sub));

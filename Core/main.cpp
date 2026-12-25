@@ -44,13 +44,15 @@ struct Config
     int taskBackground = 0, taskOpacity = 92;
     bool taskSeparators = false;
     bool taskbar = false, taskHide = true;
-    bool keys, mouse, apps, heat, net, snap, top, hide, glass, video, remind, alert, history, replayEnabled, low;
+    bool keys, mouse, apps, heat, appHeat, net, snap, top, hide, glass, video, remind, alert, replayEnabled, low;
 } cfg;
+#include "process_image.h"
+#include "app_heat.h"
 struct Counts
 {
     U ms = 0, k = 0, l = 0, r = 0, mid = 0, wheel = 0, pixels = 0, entries = 0;
+    appheat::Hits *appHits = nullptr; // stable until the associated flush commits
 };
-#include "process_image.h"
 ProcessImage current;
 // The timer fires just after the minute boundary. Retain the original
 // observation time even when a refresh or a failed commit delays persistence.
@@ -205,9 +207,18 @@ void input(LPARAM lp)
         }
         if (!held[v])
         {
-            counts().k++;
+            auto &bucket = counts();
+            bucket.k++;
             if (cfg.heat)
+            {
                 activeMinute->hits[v]++;
+                if (cfg.appHeat && cfg.apps && !current.name.empty())
+                {
+                    if (!bucket.appHits)
+                        bucket.appHits = &appheat::pending[{activeMinute->date, current.name, current.path}];
+                    ++(*bucket.appHits)[v];
+                }
+            }
             held[v] = true;
         }
     }
@@ -446,6 +457,22 @@ bool ensureMetricSchema()
     sql("ROLLBACK");
     return false;
 }
+bool ensureReplaySchema()
+{
+    sqlite3_stmt *probe = nullptr;
+    int rc = sqlite3_prepare_v2(db, "SELECT cpu_ms,rd,wr,rd_delta,wr_delta FROM replay LIMIT 0", -1, &probe, nullptr);
+    sqlite3_finalize(probe);
+    if (rc == SQLITE_OK) return true;
+    if (rc != SQLITE_ERROR || !sql("BEGIN IMMEDIATE")) return false;
+    // Existing captures retain NULLs. They have no historical I/O counters.
+    if (sql("ALTER TABLE replay ADD COLUMN cpu_ms INTEGER;"
+            "ALTER TABLE replay ADD COLUMN rd INTEGER;"
+            "ALTER TABLE replay ADD COLUMN wr INTEGER;"
+            "ALTER TABLE replay ADD COLUMN rd_delta INTEGER;"
+            "ALTER TABLE replay ADD COLUMN wr_delta INTEGER;COMMIT")) return true;
+    sql("ROLLBACK");
+    return false;
+}
 bool initDb()
 {
     if (sqlite3_open16((root + L"\\activity.db").c_str(), &db) != SQLITE_OK)
@@ -459,17 +486,15 @@ bool initDb()
                "INTEGER,wr INTEGER,free INTEGER,battery INTEGER,ac INTEGER,elapsed INTEGER);"
                "CREATE INDEX IF NOT EXISTS mt ON metrics(t);"
                "CREATE TABLE IF NOT EXISTS keys(day TEXT,v INTEGER,n INTEGER,PRIMARY KEY(day,v));"
-               "CREATE TABLE IF NOT EXISTS snapshot(t INTEGER,app TEXT,ram INTEGER,cpu INTEGER,rd INTEGER,wr "
-               "INTEGER,alert INTEGER,image_id INTEGER);"
-               "CREATE INDEX IF NOT EXISTS st ON snapshot(t);"
                "CREATE TABLE IF NOT EXISTS replay(t INTEGER,span_ms INTEGER,app TEXT,pid INTEGER,cpu INTEGER,"
-               "ram INTEGER,fg INTEGER,path TEXT,reason INTEGER);"
+               "ram INTEGER,fg INTEGER,path TEXT,reason INTEGER,cpu_ms INTEGER,rd INTEGER,wr INTEGER,"
+               "rd_delta INTEGER,wr_delta INTEGER);"
                "CREATE INDEX IF NOT EXISTS replay_t ON replay(t);"
                "CREATE TABLE IF NOT EXISTS link(t INTEGER,duration INTEGER,connected INTEGER,wireless INTEGER,ethernet "
                "INTEGER,peakRx INTEGER,peakTx INTEGER);"
                "CREATE INDEX IF NOT EXISTS lt ON link(t);"
                "CREATE TABLE IF NOT EXISTS events(t INTEGER,kind TEXT);") &&
-           ensureMetricSchema() && ensureImageSchema() && sensors::schema(db);
+           ensureMetricSchema() && ensureReplaySchema() && ensureImageSchema() && appheat::schema() && sensors::schema(db);
 }
 void event(const wchar_t *kind)
 {
@@ -584,7 +609,7 @@ bool flush()
             put("INSERT INTO link VALUES(?,?,?,?,?,?,?)", nullptr,
                 {s.stamp, s.elapsed, s.connected, s.wifiBytes, s.ethBytes, s.peakRx, s.peakTx});
     }
-    ok = sensors::write(db) && ok;
+    ok = ok && appheat::write() && sensors::write(db);
     if (!ok || !sql("COMMIT"))
     {
         sql("ROLLBACK");
@@ -595,6 +620,7 @@ bool flush()
     activeMinute = nullptr;
     includePending(k, m, a);
     pendingUsage.clear();
+    appheat::pending.clear();
     todayK += k;
     todayM += m;
     todayMs += a;
@@ -726,6 +752,7 @@ void configure()
     if (!cfg.apps)
         selectProcess({});
     cfg.heat = opt(L"Heat");
+    cfg.appHeat = opt(L"AppHeat");
     cfg.net = opt(L"Network", 1);
     cfg.snap = opt(L"Snap", 1);
     cfg.top = opt(L"Top", 1);
@@ -734,7 +761,6 @@ void configure()
     cfg.video = opt(L"Video", 1);
     cfg.remind = opt(L"Remind");
     cfg.alert = opt(L"Alert");
-    cfg.history = opt(L"History");
     cfg.replayEnabled = opt(L"Replay");
     cfg.low = opt(L"Low");
     if (!prevTick || !cfg.apps || !cfg.replayEnabled || inactive())
@@ -858,16 +884,20 @@ struct Snapshot
     U ram = 0, read = 0, write = 0, cpu = 0;
     int share = 0; // replay only, in 1/100 of a percent of total CPU capacity
     bool foreground = false;
+    U rdDelta = 0, wrDelta = 0;
 };
 struct SnapshotGroup
 {
     U ram = 0;
     int share = 0;
+    U rdDelta = 0, wrDelta = 0;
     vector<Snapshot> instances;
     void append(Snapshot row)
     {
         ram += row.ram;
         share += row.share;
+        rdDelta += row.rdDelta;
+        wrDelta += row.wrDelta;
         instances.push_back(move(row));
     }
 };
@@ -880,91 +910,6 @@ struct ProcessNameLess
 };
 using SnapshotMap = map<W, SnapshotGroup, ProcessNameLess>;
 
-bool saveSnapshot(const SnapshotMap &groups, bool alert, time_t stamp)
-{
-    // Keep the original sampling budget of ten executable names. Never drop
-    // instances belonging to a selected executable by ranking PIDs individually.
-    vector<const SnapshotGroup *> top;
-    top.reserve(groups.size());
-    for (const auto &item : groups)
-        top.push_back(&item.second);
-    if (top.empty())
-        return true;
-    size_t keep = min<size_t>(10, top.size());
-    partial_sort(top.begin(), top.begin() + keep, top.end(),
-                 [](const auto *a, const auto *b) { return a->ram > b->ram; });
-    top.resize(keep);
-
-    if (!sql("BEGIN IMMEDIATE"))
-        return false;
-    ImageLookup images;
-    sqlite3_stmt *st = nullptr;
-    bool ok = sqlite3_prepare_v2(db, "INSERT INTO snapshot(t,app,ram,cpu,rd,wr,alert,image_id) VALUES(?,?,?,?,?,?,?,?)",
-                                 -1, &st, nullptr) == SQLITE_OK;
-    for (auto group : top)
-    {
-        if (!ok)
-            break;
-        for (const auto &r : group->instances)
-        {
-            sqlite3_reset(st);
-            ok = sqlite3_bind_int64(st, 1, stamp) == SQLITE_OK &&
-                 sqlite3_bind_text16(st, 2, r.image.name.c_str(), -1, SQLITE_STATIC) == SQLITE_OK &&
-                 sqlite3_bind_int64(st, 3, r.ram) == SQLITE_OK && sqlite3_bind_int64(st, 4, r.cpu) == SQLITE_OK &&
-                 sqlite3_bind_int64(st, 5, r.read) == SQLITE_OK && sqlite3_bind_int64(st, 6, r.write) == SQLITE_OK &&
-                 sqlite3_bind_int(st, 7, alert ? 1 : 0) == SQLITE_OK && images.bind(st, 8, r.image) &&
-                 sqlite3_step(st) == SQLITE_DONE;
-            if (!ok)
-                break;
-        }
-    }
-    sqlite3_finalize(st);
-    if (ok && sql("COMMIT"))
-        return true;
-    sql("ROLLBACK");
-    return false;
-}
-void capture(bool alert)
-{
-    if (testing || !cfg.apps || (!alert && !cfg.history))
-        return;
-    SnapshotMap groups;
-    auto snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE)
-        return;
-    PROCESSENTRY32W entry{sizeof(entry)};
-    if (Process32FirstW(snap, &entry))
-        do
-        {
-            auto p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
-            if (!p)
-                continue;
-            PROCESS_MEMORY_COUNTERS mem{sizeof(mem)};
-            IO_COUNTERS io{};
-            FILETIME start, end, k, u;
-            Snapshot r{};
-            if (GetProcessMemoryInfo(p, &mem, sizeof(mem)))
-                r.ram = mem.WorkingSetSize;
-            if (GetProcessIoCounters(p, &io))
-            {
-                r.read = io.ReadTransferCount;
-                r.write = io.WriteTransferCount;
-            }
-            if (GetProcessTimes(p, &start, &end, &k, &u))
-            {
-                r.cpu = (fileTicks(k) + fileTicks(u)) / 10000;
-                r.image = identify(p, entry.th32ProcessID, fileTicks(start));
-            }
-            CloseHandle(p);
-            if (r.image.name.empty())
-                r.image.name = entry.szExeFile;
-            auto &group = groups[r.image.name];
-            group.append(move(r));
-        } while (Process32NextW(snap, &entry));
-    CloseHandle(snap);
-    if (!saveSnapshot(groups, alert, time(nullptr)))
-        event(L"进程快照未能写入");
-}
 #include "replay.h"
 void trafficWarning()
 {
@@ -1116,7 +1061,6 @@ void tick()
     {
         alerted = GetTickCount64();
         event(L"内存达到提醒阈值");
-        capture(true);
         notify(L"内存占用达到提醒阈值。");
     }
 }
@@ -1273,17 +1217,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             if (!flush())
                 notify(L"统计记录暂时无法保存，请检查磁盘空间。");
             if (!testing)
-            {
                 trafficWarning();
-                // Without replay there is no paired read to share with the older snapshot.
-                static U lastLegacy;
-                if (cfg.apps && cfg.history && !cfg.replayEnabled &&
-                    (!lastLegacy || GetTickCount64() - lastLegacy >= 300000))
-                {
-                    lastLegacy = GetTickCount64();
-                    capture(false);
-                }
-            }
         }
         if (wp == 3)
         {

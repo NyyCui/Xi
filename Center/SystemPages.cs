@@ -18,7 +18,7 @@ public partial class App
         Add(Columns([LevelTile(0,false),LevelTile(0,true),LevelTile(1,false),LevelTile(1,true)],4),
             ReplayPanel(), LevelChart(0),LevelChart(1));
         Add(SensorPanel());
-        Add(Btn("采样 GPU、各核心及磁盘响应", Gpu)); Snapshots();
+        Add(Btn("采样 GPU、各核心及磁盘响应", Gpu));
         var host = AsyncSection();
         if(host.Children.Count==0) host.Children.Add(Skeleton());
         ShowMachine(host, version);
@@ -214,7 +214,7 @@ public partial class App
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search,"搜索设置");
         var tabs=Row();
         tabs.Spacing=2;
-        string[] sections=["全部","显示","系统","数据"];
+        string[] sections=["全部","显示","系统","数据","关于"];
         int section=1;
         var groups = new List<(int Section,string Terms, UIElement Card)>();
         void Group(string terms, UIElement card)
@@ -301,13 +301,16 @@ public partial class App
         Group("数据 存储 路径 文件夹 目录 位置 迁移 备份",StoragePanel());
         Group("数据库 管理 维护 容量 占用 大小 记录数量 查看用量 重建汇总 日志 统计 历史",DatabasePanel());
         Group("数据 导出 记录 文件 统计 CSV 每日汇总",ExportPanel());
-        Group("本机统计 采集 隐私 键盘次数 鼠标活动 按键热力图 前台应用与进程 性能回溯 资源快照 进程快照 网卡流量",
+        Group("本机统计 采集 隐私 键盘次数 鼠标活动 按键热力图 应用热力图 分应用记录 前台应用与进程 性能回溯 读写 资源快照 进程快照 网卡流量",
             Panel("本机统计",Switch("键盘次数","Keys",1), Switch("鼠标活动","Mouse",1), Switch("按键热力图","Heat"),
-            HeatmapNote("需要同时开启键盘次数。仅在本机按天累计各键次数，不保存按键顺序，开启前的总数无法补算。",Sub),
-            Switch("记录前台应用与进程","Apps",1), Switch("性能回溯","Replay"),
+            Switch("记录前台应用与进程","Apps",1), Switch("按应用记录键位","AppHeat"),
+            HeatmapNote("按应用记录需同时开启键盘次数、按键热力图和前台应用记录。按天累计各键次数，不保存输入文字或按键顺序。",Sub),
+            Switch("性能回溯","Replay"),
             HeatmapNote("需开启前台应用记录。" + ReplayHelp, Sub),
-            Switch("工作集快照 · 每 5 分钟记录前十","History"), Switch("网卡流量","Network",1),
+            Switch("网卡流量","Network",1),
             HeatmapNote("开启应用统计后，在本机记录程序路径、进程 ID 和启动时间。关闭后停止记录应用和快照。查看实时资源或识别历史应用时，会临时读取进程信息。不保存键入内容、窗口标题和鼠标轨迹。",Sub)));
+        section=4;
+        Group("关于汐 版本 检查更新 GitHub 反馈 开源许可 贡献 第三方",AboutPanel());
         var empty = Panel("没有匹配的设置", Text("试试更短的名称，或清空搜索框。",13,false,Sub));
         Add(empty);
         void SelectSection(int i)
@@ -322,7 +325,8 @@ public partial class App
         {
             int n=i;
             var tab=Btn(sections[i],()=>SelectSection(n),i==settingsSection);
-            tab.Padding=new Thickness(13,5,13,5);
+            tab.MinWidth = 0;
+            tab.Padding=new Thickness(tiny ? 6 : 13,5,tiny ? 6 : 13,5);
             tabs.Children.Add(tab);
         }
         void Filter()

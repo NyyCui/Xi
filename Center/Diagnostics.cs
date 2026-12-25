@@ -120,21 +120,6 @@ public partial class App
         finally { sampling = false; }
         if (!closed && version == token) Info("当前负载", PerformanceReport(report), "\uE9D9");
     }
-    void Snapshots()
-    {
-        var list = Query($"SELECT t,alert FROM snapshot WHERE {filter} GROUP BY t,alert ORDER BY t DESC LIMIT 12");
-        var stack = Col();
-        foreach (var a in list)
-        {
-            stack.Children.Add(Btn((L(a[1]) > 0 ? "内存告警 · " : "定时采样 · ") + Local(a[0]).ToString("MM-dd HH:mm:ss"), () =>
-            {
-                OpenSnapshot(a[0], a[1]);
-            }));
-        }
-        if (list.Count > 0)
-            Add(new Expander { Header = "工作集快照 · 累计 CPU 时间与读写", Content = stack,
-                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch });
-    }
     void Links()
     {
         var s = perf.Link;

@@ -205,25 +205,9 @@ public partial class App
     }
     void HourlySoftware(int hour)
     {
-        var rows = usage.Where(x => x.Ms > 0 && Local(x.Stamp).Hour == hour).GroupBy(x => x.Group)
-            .OrderByDescending(g => g.Sum(x => x.Ms)).ToList();
-        var panel = Col(10);
-        panel.Children.Add(Kv("前台总时长", PreciseTime(rows.Sum(g => g.Sum(x => x.Ms)))));
-        panel.Children.Add(Batch(rows, 12, (group, _) =>
-        {
-            var app = group.Key;
-            var members = group.GroupBy(x => x.Member).Select(items =>
-            {
-                var m = new ProcessUse(items.Key.Image);
-                foreach (var x in items) m.Add(x.Ms, x.Keys, x.Clicks, x.Entries);
-                return m;
-            }).OrderByDescending(x => x.Ms).ToList();
-            string sub = members.Count == 1 ? members[0].Image.Exe : members.Count + " 项进程记录";
-            return Disclosure(SoftwareLine(app.Product, sub, PreciseTime(group.Sum(x => x.Ms))), app.Product.Title, () => MemberList(members));
-        }));
-        Info($"{hour:00}:00 · 应用使用", panel);
+        var panel = HourDistribution(usage, hour, HourMetric.Duration);
+        Info($"{hour:00}:00 – {hour+1:00}:00 · 应用使用", panel, icons[3]);
     }
-
     UIElement MainSoftware()
     {
         var a = apps.FirstOrDefault(x => x.Ms > 0 && x.Product != SoftwareCatalog.Unknown);

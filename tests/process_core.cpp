@@ -162,6 +162,77 @@ void heatTest()
     paused = false;
     puts("PASS midnight duration split and heat retry");
 
+    check(ensureImageSchema() &&
+              appheat::schema() && appheat::schema(), "upgrade with existing global heat data");
+    check(scalar("SELECT sum(n) FROM keys") == 6 && !scalar("SELECT count(*) FROM app_keys"),
+          "no retroactive key attribution");
+    auto press = [&](USHORT v) {
+        key(v);
+        key(v); // auto-repeat
+        key(v, RI_KEY_BREAK);
+    };
+    cfg.apps = true;
+    ProcessImage one{L"Browser.exe", 1, 110, L"C:\\Test\\Browser.exe"};
+    ProcessImage two{L"Browser.exe", 2, 220, one.path};
+    ProcessImage other{L"Browser.exe", 1, 330, L"D:\\Test\\Browser.exe"};
+    selectProcess(one);
+    press('Z'); // new setting off
+    cfg.appHeat = true;
+    cfg.apps = false;
+    press('Z');
+    cfg.apps = true;
+    cfg.keys = false;
+    press('Z');
+    cfg.keys = true;
+    cfg.heat = false;
+    press('Z');
+    cfg.heat = true;
+    paused = true;
+    press('Z');
+    paused = false;
+    selectProcess({});
+    press('Z');
+    check(appheat::pending.empty() && flush() && !scalar("SELECT count(*) FROM app_key_source"),
+          "per-app collection is opt-in, requires a known app and respects all switches");
+    simulatedMs = midnight - 100;
+    selectProcess(one);
+    press('A');
+    press('A');
+    selectProcess(two);
+    press('A');
+    check(appheat::pending.size() == 1, "same app and day share a fixed-size tally");
+    selectProcess(other);
+    press('B');
+    auto before = scalar("SELECT sum(k) FROM usage");
+    auto beforeHeat = scalar("SELECT sum(n) FROM keys");
+    check(sql("CREATE TRIGGER reject_app BEFORE INSERT ON app_keys WHEN new.v=66 "
+              "BEGIN SELECT RAISE(ABORT,'busy'); END;") && !flush(), "per-app failure");
+    check(!scalar("SELECT count(*) FROM app_keys") && !scalar("SELECT count(*) FROM app_key_source") &&
+              scalar("SELECT sum(k) FROM usage") == before && scalar("SELECT sum(n) FROM keys") == beforeHeat,
+          "atomic recovery across key and usage tables");
+    check(sql("DROP TRIGGER reject_app"), "drop per-app failure");
+    simulatedMs = midnight + 500;
+    selectProcess(one);
+    press('A');
+    press(VK_SPACE);
+    check(flush() && appheat::pending.empty() && flush(), "per-app retry across day boundary");
+    check(scalar("SELECT count(*) FROM app_key_source") == 2 && scalar("SELECT sum(n) FROM app_keys") == 6 &&
+              scalar("SELECT n FROM app_keys k JOIN app_key_source s ON s.id=k.source_id "
+                     "WHERE day='2026-12-24' AND v=65 AND s.path='c:\\test\\browser.exe'") == 3 &&
+              scalar("SELECT n FROM app_keys k JOIN app_key_source s ON s.id=k.source_id "
+                     "WHERE day='2026-12-24' AND v=66 AND s.path='D:\\Test\\Browser.exe'") == 1 &&
+              scalar("SELECT sum(n) FROM app_keys WHERE day='2026-12-25'") == 2,
+          "per-day totals, paths, repeated PIDs, idempotent retry");
+    selectProcess(two);
+    press('A');
+    cfg.appHeat = false;
+    press('A'); // settings changed halfway through the minute
+    check(flush() && scalar("SELECT n FROM app_keys WHERE day='2026-12-25' AND v=65") == 2 &&
+              scalar("SELECT sum(n) FROM app_keys") == 7 && scalar("SELECT sum(n) FROM keys") == beforeHeat + 8,
+          "same-day update without retroactive collection or loss on disable");
+    selectProcess({});
+    puts("PASS per-app day totals, independent privacy gates, held keys, path separation and rollback");
+
     check(sqlite3_close(db) == SQLITE_OK, "heat test statement cleanup");
     db = nullptr;
     fixtureDay = false;
@@ -178,13 +249,10 @@ void run()
     paused = true; // Freeze account() so fixture totals are deterministic.
     check(sqlite3_open(":memory:", &db) == SQLITE_OK, "fixture DB");
     check(sql("CREATE TABLE usage(t,app,ms,k,l,r,mid,wheel,px,entries);"
-              "INSERT INTO usage VALUES(1,'Legacy.exe',100,1,0,0,0,0,0,1);"
-              "CREATE TABLE snapshot(t,app,ram,cpu,rd,wr,alert);"
-              "INSERT INTO snapshot VALUES(1,'Legacy.exe',1024,1,3,2,0);"),
+              "INSERT INTO usage VALUES(1,'Legacy.exe',100,1,0,0,0,0,0,1);"),
           "legacy data");
     check(ensureImageSchema() && ensureImageSchema(), "repeatable upgrade");
-    check(scalar("SELECT ms FROM usage WHERE image_id IS NULL") == 100 &&
-              scalar("SELECT ram FROM snapshot WHERE image_id IS NULL") == 1024,
+    check(scalar("SELECT ms FROM usage WHERE image_id IS NULL") == 100,
           "untouched history");
 
     ProcessImage a{L"Browser.exe", 12, 133000000000000000ULL, L"C:\\测试\\Browser.exe"};
@@ -255,14 +323,15 @@ void run()
         W name = L"Other" + to_wstring(i) + L".exe";
         groups[name].append({{name}, U(100 + i)});
     }
-    check(saveSnapshot(groups, false, 10), "snapshot");
-    check(scalar("SELECT COUNT(DISTINCT app) FROM snapshot WHERE t=10") == 10 &&
-              scalar("SELECT COUNT(*) FROM snapshot WHERE t=10") == 11,
+    check(sql("CREATE TABLE replay(t,span_ms,app,pid,cpu,ram,fg,path,reason);") && ensureReplaySchema() &&
+          replay::saveRows(replay::selectRows(groups, false), 10, 2000, 0), "snapshot");
+    check(scalar("SELECT COUNT(DISTINCT app) FROM replay WHERE t=10") == 10 &&
+              scalar("SELECT COUNT(*) FROM replay WHERE t=10") == 11,
           "top names include all instances");
-    check(scalar("SELECT SUM(ram) FROM snapshot WHERE t=10 AND app='Browser.exe'") == 140, "working sets");
-    check(scalar("SELECT SUM(cpu) FROM snapshot WHERE t=10 AND app='Browser.exe'") == 9, "CPU");
-    check(scalar("SELECT SUM(rd+wr) FROM snapshot WHERE t=10 AND app='Browser.exe'") == 220, "I/O");
-    check(scalar("SELECT COUNT(*) FROM snapshot JOIN process_image ON id=image_id WHERE pid IN (12,23)") == 2,
+    check(scalar("SELECT SUM(ram) FROM replay WHERE t=10 AND app='Browser.exe'") == 140, "working sets");
+    check(scalar("SELECT SUM(cpu_ms) FROM replay WHERE t=10 AND app='Browser.exe'") == 9, "CPU");
+    check(scalar("SELECT SUM(rd+wr) FROM replay WHERE t=10 AND app='Browser.exe'") == 220, "I/O");
+    check(scalar("SELECT COUNT(*) FROM replay WHERE pid IN (12,23)") == 2,
           "same identifiers");
     check(sqlite3_close(db) == SQLITE_OK, "all statements released");
     db = nullptr;

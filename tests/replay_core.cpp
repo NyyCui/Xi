@@ -60,6 +60,7 @@ void persistence()
               "CREATE INDEX replay_t ON replay(t);"
               "CREATE TABLE snapshot(t); INSERT INTO snapshot VALUES(123);"), "schema");
 
+    check(ensureReplaySchema() && ensureReplaySchema(), "upgrade replay twice");
     SnapshotMap groups;
     for (DWORD i = 1; i <= 12; ++i)
     {
@@ -76,13 +77,13 @@ void persistence()
         s.share = i * 100;
         groups[name].append(move(s));
     }
-    for (bool routine : {true, false})
+    for (int repeat = 0; repeat < 2; ++repeat)
     {
-        auto rows = replay::selectRows(groups, routine, false);
-        check(rows.size() == 18, "union, no duplicates, overflow");
+        auto rows = replay::selectRows(groups, false);
+        check(rows.size() == 19, "union, no duplicates, overflow");
         check(replay::saveRows(rows, 3000000, 2200, 3), "bounded save");
-        check(scalar("SELECT count(*) FROM replay") == 18, "deduplicate same timestamp");
-        check(scalar("SELECT count(*) FROM replay WHERE span_ms=2200 AND reason=3 AND t=3000000") == 18,
+        check(scalar("SELECT count(*) FROM replay") == 19, "deduplicate same timestamp");
+        check(scalar("SELECT count(*) FROM replay WHERE span_ms=2200 AND reason=3 AND t=3000000") == 19,
               "sample metadata");
         check(scalar("SELECT sum(cpu) FROM replay WHERE app LIKE 'browser.exe'") == 60, "group CPU");
         check(scalar("SELECT sum(ram) FROM replay WHERE app LIKE 'browser.exe'") == 2400, "group working sets");
@@ -90,17 +91,22 @@ void persistence()
         check(scalar("SELECT count(*) FROM replay WHERE pid=0 AND cpu=20 AND ram=800 AND path IS NULL") == 1,
               "bounded PID details");
         check(scalar("SELECT count(*) FROM replay WHERE pid BETWEEN 106 AND 110") == 5, "CPU top 5");
-        check(scalar("SELECT count(*) FROM replay WHERE pid BETWEEN 101 AND 104") == 4, "RAM top 5");
+        check(scalar("SELECT count(*) FROM replay WHERE pid BETWEEN 101 AND 109") == 9, "RAM top 10");
     }
-    auto rows = replay::selectRows(groups, false, false);
+    auto rows = replay::selectRows(groups, false);
+    Snapshot disk{{L"Writer", 501, 1}};
+    disk.wrDelta = 4224;
+    groups[disk.image.name].append(disk);
+    auto ioRows = replay::selectRows(groups, false);
+    check(ioRows.size() == 20 && ioRows.back().wrDelta == 4224, "I/O-only process selected");
     check(sql("CREATE TRIGGER fail BEFORE INSERT ON replay WHEN new.pid=0 BEGIN SELECT RAISE(ABORT,'reject'); END"),
           "abort fixture");
-    check(!replay::saveRows(rows, 3000000, 4000, 0) && scalar("SELECT count(*) FROM replay WHERE span_ms=2200") == 18,
+    check(!replay::saveRows(rows, 3000000, 4000, 0) && scalar("SELECT count(*) FROM replay WHERE span_ms=2200") == 19,
           "atomic rollback");
     check(sql("DROP TRIGGER fail"), "remove fixture");
     check(replay::saveRows(rows, 3000020, 2100, 1), "second capture");
     check(replay::trim(3000020, 30) && scalar("SELECT count(*) FROM replay WHERE t=3000000") == 0 &&
-              scalar("SELECT count(*) FROM replay WHERE t=3000020") == 18, "whole-capture eviction");
+              scalar("SELECT count(*) FROM replay WHERE t=3000020") == 19, "whole-capture eviction");
     check(replay::trim(3000020 + 31 * 86400) && !scalar("SELECT count(*) FROM replay") &&
               scalar("SELECT count(*) FROM snapshot") == 1, "30-day TTL independent of legacy");
     check(sqlite3_close(db) == SQLITE_OK, "no leaked statements");
@@ -113,6 +119,7 @@ void liveSample()
     check(sqlite3_open(":memory:", &db) == SQLITE_OK, "isolated live DB");
     check(sql("CREATE TABLE replay(t,span_ms,app,pid,cpu,ram,fg,path,reason);"
               "CREATE INDEX replay_t ON replay(t);"), "live schema");
+    check(ensureReplaySchema(), "live schema upgrade");
     cfg.apps = true;
     replay::sample(GetTickCount64(), 100, 100);
     check(!replay::previous.tick, "replay off by default");
@@ -135,7 +142,7 @@ void liveSample()
     QueryPerformanceCounter(&finish);
     check(scalar("SELECT count(*) FROM replay WHERE reason=3 AND span_ms>100 AND ram>0") > 0,
           "forced threshold stores PID details in memory");
-    check(scalar("SELECT count(*) FROM replay") <= 90, "bounded record count");
+    check(scalar("SELECT count(*) FROM replay") <= 225, "bounded record count");
     printf("One high-load capture with memory SQLite: %.3f ms\n",
            1000. * (finish.QuadPart - start.QuadPart) / frequency.QuadPart);
     check(sqlite3_close(db) == SQLITE_OK, "live DB close");
@@ -156,6 +163,9 @@ void live()
     check(replay::read(frame, &groups), "paired bulk read");
     check(GetProcessTimes(GetCurrentProcess(), &born, &end, &kernel, &user), "self process recheck");
     auto self = frame.counters.at(pid);
+    IO_COUNTERS io{};
+    check(GetProcessIoCounters(GetCurrentProcess(), &io) && self.rd == io.ReadTransferCount &&
+          self.wr == io.WriteTransferCount, "I/O counter ABI");
     check(self.cpu >= replay::previous.counters.at(pid).cpu && self.cpu <= fileTicks(kernel) + fileTicks(user),
           "CPU counter ABI");
     for (auto &[_, group] : groups)

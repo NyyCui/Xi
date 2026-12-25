@@ -20,7 +20,8 @@ public partial class App
     async Task ShowDetails(SoftwareUse app, string? captureId = null)
     {
         var (dialog, layout, close) = DialogFrame(app.Product.Title + "使用详情");
-        var labels = Col(1);
+        dialog.Resources["ContentDialogMaxWidth"] = 800d;
+        var labels = Col(2);
         var name = Text(app.Product.Title, 21, true);
         ToolTipService.SetToolTip(name, app.Product.Title);
         labels.Children.Add(name);
@@ -41,23 +42,24 @@ public partial class App
         Grid.SetRow(viewer, 2);
         layout.Children.Add(viewer);
 
+        DateTime first = start, until = end;
         var series = LastActivity(app);
         var live = Col(2);
         int current = 0;
         (bool Slim, bool Short, bool Tiny)? previous = null;
         Action<int, bool>? showTab = null;
         string[] tabs = app.Product == SoftwareCatalog.Unknown
-            ? ["进程明细", "活跃记录"] : ["进程明细", "活跃记录", "正在运行"];
+            ? ["进程明细", "活跃记录"] : ["进程明细", "活跃记录", "正在运行", "按键热力图"];
         var buttons = new Button[tabs.Length];
         void Fit()
         {
-            layout.Width = Math.Clamp(root.ActualWidth - 46, 220, 602);
-            layout.MaxHeight = Math.Clamp(root.ActualHeight - 52, 176, 628);
+            layout.Width = Math.Clamp(root.ActualWidth - 46, 220, 720);
+            layout.MaxHeight = Math.Clamp(root.ActualHeight - 52, 176, 656);
             bool slim = layout.Width < 525;
             bool shortView = layout.MaxHeight < (root.ActualWidth < 410 ? 580 : 477);
             // Constrain the whole surface. A fixed ScrollViewer height inside
             // a shorter star row leaves the last rows unreachable.
-            double targetHeight = slim ? 523 : app.Members.Count > 2 ? 562 : 505;
+            double targetHeight = slim ? 523 : app.Members.Count > 2 ? 616 : 565;
             layout.Height = shortView ? double.NaN : Math.Min(targetHeight, layout.MaxHeight);
             if (previous == (slim, shortView, root.ActualWidth < 410)) return;
             previous = (slim, shortView, root.ActualWidth < 410);
@@ -65,8 +67,10 @@ public partial class App
             top.Margin = new Thickness(gap, 19, gap - 6, 17);
             var body = Col(0);
             body.Margin = new Thickness(gap, 0, gap, 0);
-            body.Children.Add(UsageHero(app, series, slim));
-            body.Children.Add(DetailMetrics(app, slim));
+            var hero = UsageHero(app, series, slim);
+            var metrics = DetailMetrics(app, slim);
+            body.Children.Add(hero);
+            body.Children.Add(metrics);
 
             var bar = Row();
             bar.Spacing = slim ? 0 : 10;
@@ -109,7 +113,9 @@ public partial class App
                     marks[i].Opacity = selected ? 1 : 0;
                     AutomationProperties.SetItemStatus(buttons[i], selected ? "已选择" : "");
                 }
-                if (index == 0) host.Child = DetailMembers(app, slim);
+                hero.Visibility = metrics.Visibility = index == 3 ? Visibility.Collapsed : Visibility.Visible;
+                if (index == 3) host.Child = AppKeysView(app,first,until,true);
+                else if (index == 0) host.Child = DetailMembers(app, slim);
                 else if (index == 1) host.Child = DetailHistory(app);
                 else
                 {
@@ -123,7 +129,8 @@ public partial class App
             {
                 int slot = i;
                 var panel = Col(0);
-                var label = Row(titles[i] = Text(tabs[i], slim ? 13 : 14, true));
+                string caption = root.ActualWidth < 410 ? new[] { "进程", "活跃", "运行", "键位" }[i] : tabs[i];
+                var label = Row(titles[i] = Text(caption, slim ? 13 : 14, true));
                 label.Spacing = 5;
                 if (i == 0 && !slim)
                 {
@@ -168,6 +175,15 @@ public partial class App
                 await Task.Delay(475);
                 if (viewer.ScrollableWidth > 1 || layout.ActualWidth > root.ActualWidth || layout.ActualHeight > root.ActualHeight)
                     throw new Exception("Application details overflow");
+                if (captureId == "app-heat")
+                {
+                    showTab!(3,false);
+                    for (int i=0; i<35 && !Elements<TextBlock>(layout).Any(t=>t.Text.StartsWith("最高频")); i++)
+                        await Task.Delay(80);
+                    if (!Elements<TextBlock>(layout).Any(t=>t.Text.StartsWith("最高频")) || viewer.ScrollableWidth > 1)
+                        throw new Exception("App key tab failed");
+                    await Task.Delay(160);
+                }
                 await Capture(captureId, layout);
                 if (captureId == "detail-compact")
                 {

@@ -51,14 +51,7 @@ public partial class App
     void Breakdown(string title, IEnumerable<SoftwareUse> selected, Func<SoftwareUse, long> amount)
     {
         var sorted = selected.Where(a => amount(a) > 0).OrderByDescending(amount).ToList();
-        var body = Col(12);
-        if (sorted.Count == 0) body.Children.Add(Empty("此时段没有前台使用记录。"));
-        else
-        {
-            body.Children.Add(Kv("前台总时长", PreciseTime(sorted.Sum(amount))));
-            body.Children.Add(Batch(sorted, 12, (app, _) =>
-                SoftwareLine(app.Product, app.Category.Name + "  ·  " + app.Subtitle, PreciseTime(amount(app)))));
-        }
+        var body = AppDistribution(sorted,"前台总时长",amount,PreciseTime,LevelInk(0),false);
         Info(title, body, "\uE823");
     }
 
@@ -110,19 +103,102 @@ public partial class App
             HeatmapNote($"{hint}，点击查看应用。最活跃时段为 {peakAt:00}:00 – {peakAt + 1:00}:00，累计 {PreciseTime(peak)}。", Sub));
     }
 
+    // Hourly input and foreground charts share the same day ledger. Aggregate
+    // only records from this hour, including repeated flushes of a single PID.
+    enum HourMetric { Keyboard, Clicks, Duration }
+
+    static List<SoftwareUse> HourApps(IEnumerable<UsagePoint> points, int hour, HourMetric metric)
+    {
+        var list = new List<SoftwareUse>();
+        long Amount(UseTotals a) => metric switch
+        {
+            HourMetric.Keyboard => a.Keys, HourMetric.Clicks => a.Clicks, _ => a.Ms
+        };
+        foreach (var group in points.Where(p => Local(p.Stamp).Hour == hour).GroupBy(p => p.Group))
+        {
+            var app = new SoftwareUse(group.Key.Product) { CustomCategory = group.Key.CustomCategory };
+            foreach (var rows in group.GroupBy(p => p.Member))
+            {
+                var member = new ProcessUse(rows.Key.Image);
+                foreach (var p in rows) member.Add(p.Ms, p.Keys, p.Clicks, p.Entries);
+                if (Amount(member) == 0) continue;
+                app.Members.Add(member);
+                app.Add(member.Ms, member.Keys, member.Clicks, member.Entries);
+            }
+            if (app.Members.Count == 0) continue;
+            app.Members.Sort((a,b) => Amount(b).CompareTo(Amount(a)));
+            list.Add(app);
+        }
+        return list.OrderByDescending(a => Amount(a)).ThenBy(a => a.Product.Title).ToList();
+    }
+
+    FrameworkElement DistributionRow(SoftwareUse app, string value, double share, string ink, bool showCategory)
+    {
+        var name = Text(app.Product.Title, 14, true);
+        var count = Text(value, 14, true);
+        var labels = Col(5);
+        labels.Children.Add(Pair(name, count));
+        string subtitle = showCategory ? app.Category.Name + "  ·  " + app.Subtitle : app.Subtitle;
+        var source = Text(subtitle, 12, false, Sub);
+        ToolTipService.SetToolTip(source, subtitle);
+        var track = Meter(share, ink, 4);
+        track.Width = 86;
+        track.VerticalAlignment = VerticalAlignment.Center;
+        var percent = Text(share is > 0 and < .001 ? "<0.1%" : share.ToString("0.0%"), 12, false, Sub);
+        percent.MinWidth = 45;
+        percent.TextAlignment = TextAlignment.Right;
+        var detail = Pair(source, Row(track, percent));
+        detail.SizeChanged += (_,e) => track.Visibility =
+            e.NewSize.Width < 300 ? Visibility.Collapsed : Visibility.Visible;
+        labels.Children.Add(detail);
+        var row = Leading(SoftwareIcon(app.Product.Path, app.Product.Title, 32, immediate: true), labels);
+        AutomationProperties.SetName(row, $"{name.Text}，{value}，占比 {percent.Text}");
+        return row;
+    }
+
+    UIElement AppDistribution(IReadOnlyList<SoftwareUse> sorted, string caption, Func<SoftwareUse,long> amount,
+        Func<long,string> print, string ink, bool processes)
+    {
+        if (sorted.Count == 0) return HeatmapNote("这个时段没有记录。", Sub);
+        long total = sorted.Sum(amount);
+        var panel = Col(12);
+        panel.Tag = "Xi.Distribution";
+        int count = sorted.Count(a => a.Product != SoftwareCatalog.Unknown);
+        string context = count == sorted.Count ? $"{count} 款应用" : $"{count} 款应用与未分类记录";
+        panel.Children.Add(DialogSummary(caption, print(total), context));
+        panel.Children.Add(Batch(sorted, 10, (app, index) =>
+        {
+            long n = amount(app);
+            string value = print(n);
+            var row = DistributionRow(app, value, n / (double)Math.Max(total, 1), ink, !processes);
+            UIElement body;
+            if (processes)
+            {
+                body = Disclosure(row, app.Product.Title + " · " + value, () => MemberList(app.Members));
+            }
+            else
+            {
+                row.Margin = new Thickness(6, 7, 6, 7);
+                body = row;
+            }
+            return DialogListRow(body,index,3);
+        }));
+        return panel;
+    }
+
+    UIElement HourDistribution(IEnumerable<UsagePoint> points, int hour, HourMetric metric)
+    {
+        var list = HourApps(points, hour, metric);
+        if (metric == HourMetric.Duration)
+            return AppDistribution(list,"前台总时长",a => a.Ms,PreciseTime,LevelInk(0),true);
+        bool keyboard = metric == HourMetric.Keyboard;
+        return AppDistribution(list, keyboard ? "按键合计" : "点击合计", a => keyboard ? a.Keys : a.Clicks,
+            n => $"{n:N0} 次", keyboard ? LevelInk(1) : TrafficTeal,true);
+    }
+
     void InputHour(int hour, bool keyboard)
     {
-        var list = usage.Where(x => Local(x.Stamp).Hour == hour)
-            .GroupBy(x => x.Group)
-            .Select(g => (App: g.Key, Value: g.Sum(x => keyboard ? x.Keys : x.Clicks)))
-            .Where(x => x.Value > 0).OrderByDescending(x => x.Value).ToList();
-        var panel = Col(12);
-        if (list.Count == 0) panel.Children.Add(Empty("此时段没有输入记录。"));
-        else
-        {
-            panel.Children.Add(Kv(keyboard ? "按键合计" : "点击合计", $"{list.Sum(g => g.Value):N0} 次"));
-            panel.Children.Add(Batch(list, 12, (row, _) => SoftwareLine(row.App.Product, row.App.Subtitle, $"{row.Value:N0} 次")));
-        }
+        var panel = HourDistribution(usage,hour,keyboard ? HourMetric.Keyboard : HourMetric.Clicks);
         Info($"{hour:00}:00 – {hour + 1:00}:00 · " + (keyboard ? "键盘" : "鼠标"), panel, keyboard ? "\uE765" : "\uE962");
     }
 }

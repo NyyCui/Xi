@@ -16,54 +16,66 @@ A Windows system monitor and activity tracker
 
 </div>
 
-Xi shows network speed, CPU load and memory use in the taskbar. Click its tray icon to see which apps took up your day, how often you used the keyboard and how far your pointer travelled.
+Keep your network speed in the Windows taskbar. When the computer freezes and recovers before you can open Task Manager, go back to that minute in Xi.
 
-![Xi dashboard with sample data](docs/images/overview.png)
+[Download the x64 ZIP](https://github.com/NyyCui/Xi/releases/latest/download/Xi-win-x64.zip), extract it, and run `Xi/Xi.exe`. Keep the `runtime` folder alongside it. Requires Windows 10 version 2004 or later, or Windows 11.
 
-## Space or Backspace?
+![Dashboard](docs/images/overview.png)
 
-Turn on the heatmap in 键鼠统计 and check back at the end of the day. Hover over a key to see how many times you pressed it.
+## Where did those 1,724 keystrokes go?
 
-![Example keyboard heatmap](docs/images/keyboard.png)
+Almost half were in Notepad. Switch to clicks for the same hour and File Explorer takes the lead. Click a bar under **键鼠统计** to see the breakdown by app and process.
 
-Xi tracks your busiest minute at the keyboard, clicks by mouse button, wheel steps and estimated pointer travel. Expand an app in the usage ranking to see how many presses and clicks it received while in the foreground.
+<img src="docs/images/input-hour.png" width="48%" alt="Keystrokes by app"> <img src="docs/images/clicks-hour.png" width="48%" alt="Clicks by app">
 
-## Where the time went
+Turn on **按键热力图** and **按应用记录键位** to give each app its own keyboard. Select an app under **查看范围** or open its details from **应用使用**. Hover over a key to see its count and share.
 
-Xi groups processes by app. Expand a row for the breakdown or set a daily reminder. Compare time spent working and playing across days, weeks, months or years. Browse the 52-week activity calendar or export daily totals as CSV.
-
-## At the edge of the screen
-
-<img src="docs/images/dock.gif" width="330" alt="The edge strip opening into a panel">
-
-The blue strip shows CPU load and the purple strip shows memory use. Hover to open the panel and scroll to switch views.
-
-For a clear desktop, choose tray-only mode. You can still show selected metrics in the taskbar as a single line, two compact rows or small gauges.
-
-![Taskbar options](docs/images/taskbar.png)
-
-## A brief spike or a busy afternoon?
-
-Solid lines show averages and dashed lines show peaks. Click an hour to see what happened minute by minute.
-
-![CPU and memory trends](docs/images/trends.png)
-
-To see which apps were busy during a slowdown, enable **性能回溯** in 资源监控. Next time, click the hour, sort by peak and expand a minute with a snapshot. Switch between CPU and memory rankings or open an app to see its processes.
+![Keyboard heatmap for one app](docs/images/app-heat.png)
 
 <details>
-<summary>View a performance snapshot with sample data</summary>
+<summary>See the whole keyboard</summary>
 
-<img src="docs/images/replay.png" width="548" alt="CPU and memory use by app at a selected time">
+![Keyboard heatmap across all apps](docs/images/keyboard.png)
+
+Xi also tracks the busiest minute, left, middle and right clicks, scroll steps and estimated pointer travel.
 
 </details>
 
-You can also check app traffic, disk usage, battery wear, system events and CPU or GPU temperatures on supported hardware.
+## What happened at 3:51 pm?
 
-## Get started
+Enable **性能回溯** under **资源监控**. The solid line shows average load and the dashed line shows peaks. Pick an hour, sort by peak and expand a minute with a snapshot.
 
-[Download the portable ZIP](https://github.com/NyyCui/Xi/releases/latest/download/Xi-win-x64.zip) for Windows 10 version 2004 or later, including Windows 11 x64. Extract the entire archive and run `Xi.exe`. The interface is in Simplified Chinese. Right-click the tray icon to pause or quit.
+![CPU and memory trends](docs/images/trends.png)
 
-Xi starts collecting local statistics on first launch. The optional heatmap stores daily counts per key. Xi does not save typed text or key sequences. [Privacy details](docs/PRIVACY.md)
+Rank apps by CPU, memory, reads or writes. Expand an app to see the processes behind it. The I/O counters include files, network and devices.
+
+<img src="docs/images/replay.png" width="48%" alt="CPU ranking"> <img src="docs/images/replay-io.png" width="48%" alt="Read volume ranking">
+
+Xi saves a snapshot every five minutes and takes extra samples at 80% CPU or 85% memory usage. New snapshots rotate over 30 days with a cap of 500,000 process records.
+
+## One app, many processes
+
+An app gets one place in the ranking. Check time in the foreground alongside keystrokes, clicks and switches. Set a daily reminder for any app, compare periods, look back over 52 weeks or export daily totals to CSV.
+
+![App and process details](docs/images/app-members.png)
+
+## Along the edge or in the taskbar
+
+<img src="docs/images/dock.gif" width="330" alt="Hover to expand the strip">
+
+The thin strip shows CPU in blue and memory in purple. Hover to expand it, then scroll to switch views. Select the active dock mode again to leave just the tray icon. The optional taskbar display has three layouts with customizable metrics.
+
+![Taskbar layouts](docs/images/taskbar.png)
+
+The dashboard also covers network traffic by app, disk space, battery wear, system events and temperatures on supported hardware.
+
+## Local data and updates
+
+Right-click the tray icon to pause or quit. Records stay on the PC in `%LOCALAPPDATA%\XiMonitor` by default. Both heatmaps and performance snapshots are opt-in. Daily key counters store frequencies without typed text or key order. The screenshots use sample data. [Privacy](docs/PRIVACY.md)
+
+Under **设置 → 关于**, select **检查更新** to check GitHub for the latest stable release. Quit Xi from the tray before starting a new copy.
+
+![About Xi](docs/images/about.png)
 
 ## Development
 

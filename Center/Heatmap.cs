@@ -45,14 +45,15 @@ public partial class App
 
         var body = Col(10);
         body.Children.Add(Pair(Text("按键热力图", 16, true), toggle));
+        var global = Col(10);
         var status = data.Status(keyboard, enabled, past);
         if (data.Total > 0)
         {
             var summary = keyboard && enabled ? status : $"{status} · {data.Total:N0} 次";
-            body.Children.Add(HeatmapNote(summary, Sub));
-            body.Children.Add(HeatmapGrid(data));
+            global.Children.Add(HeatmapNote(summary, Sub));
+            global.Children.Add(HeatmapGrid(data));
             string scale = Dark ? "颜色越亮" : "颜色越深";
-            body.Children.Add(HeatmapNote(scale + "，频次越高。悬停或点击查看次数。左右修饰键与回车分别合并，其他键含扩展功能键。开启前的按键无法补算。", Sub));
+            global.Children.Add(HeatmapNote(scale + "，频次越高。悬停或点击查看次数。左右修饰键与回车分别合并，其他键含扩展功能键。开启前的按键无法补算。", Sub));
         }
         else
         {
@@ -64,14 +65,17 @@ public partial class App
                 : !enabled ? "键盘总数和键位分布分开记录。开启后仅在本机按天累计各键次数，不保存输入顺序。"
                 : past ? "当前仅能查看已记录的日期。" : "输入后点击刷新即可查看。统计中心不会自动刷新。";
             message.Children.Add(HeatmapNote(note + "此前的按键总数无法还原键位分布。", Sub));
-            body.Children.Add(new Border
+            global.Children.Add(new Border
             {
                 Background = Brush(Dark ? "202C40" : "F2F7FF"), CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(14), Child = Leading(Icon("\uE765", 20, Accent), message)
             });
         }
+        AddAppHeatPicker(body,global,keyboard,enabled);
         if (!keyboard) body.Children.Add(Btn("前往本机统计", () =>
         {
+            settingsSection = 3;
+            settingsQuery = "";
             Go(11);
             root.DispatcherQueue.TryEnqueue(() =>
             {

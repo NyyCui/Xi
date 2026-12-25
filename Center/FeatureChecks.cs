@@ -42,7 +42,11 @@ public partial class App
             ($t+43,6000,'Weixin.exe',401,202,636870912,0,NULL,2),
             ($t+43,6000,'explorer.exe',412,125,225326592,0,NULL,2),
             ($t+43,6000,'Code.exe',411,615,811306368,0,NULL,2),
-            ($t+43,6000,'Xi.exe',413,5,22124544,0,NULL,2)
+            ($t+43,6000,'Xi.exe',413,5,22124544,0,NULL,2);
+            UPDATE replay SET cpu_ms=10200,rd=120000000,wr=40000000,
+                rd_delta=CASE WHEN pid=411 THEN 52320000 ELSE pid*200 END,
+                wr_delta=CASE WHEN pid=412 THEN 10400000 ELSE pid*80 END
+                WHERE t >= $t AND t < $t+60;
             """;
         q.ExecuteNonQuery();
         try
@@ -89,6 +93,17 @@ public partial class App
                     .Select(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b))
                     .First(n => n.Contains("GB") || n.Contains("MB"));
                 if (!firstApp.StartsWith("Google Chrome")) throw new Exception("Memory sort");
+                foreach (var (button, expected) in new[] { ("读取","49.9 MB"), ("写入","9.9 MB"), ("内存","2.50 GB") })
+                {
+                    var choice = Elements<Button>(body).First(b => b.Content as string == button);
+                    ((IInvokeProvider)new ButtonAutomationPeer(choice).GetPattern(PatternInterface.Invoke)).Invoke(); await Task.Delay(160);
+                    await WaitText(expected);
+                    var first = Elements<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>(body)
+                        .Select(b=>Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b))
+                        .First(n => n.Contains("GB") || n.Contains("MB") || n.Contains("KB"));
+                    if (!first.Contains(expected)) throw new Exception("Replay order "+button+" "+first);
+                    if(button=="读取") await Capture("replay-io",layout);
+                }
                 var stamps = Elements<ComboBox>(body).First(b => b != filter);
                 stamps.SelectedIndex = 1;
                 await WaitText("57.3%");
@@ -196,13 +211,15 @@ public partial class App
         Check(Elements<TextBlock>(database).Any(t=>t.Text=="前台与键鼠"),"database detail");
         await Capture("database-list",database);
         await Press(Elements<Button>(content.Children[0]).First(b=>b.Content as string=="全部"));
+        await CheckAbout();
+        report.Add("PASS about, version order, release source and retry");
         Save("Density",1);
         Go(1); await AwaitPage();
         var replaySwitch = Elements<ToggleSwitch>(content).First(b =>
             Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "记录性能回溯");
         Check(!replaySwitch.IsOn,"replay off by default");
         replaySwitch.IsOn = true;
-        Check(Opt("Replay") == 1 && Opt("History") == 0,"independent replay setting");
+        Check(Opt("Replay") == 1,"unified replay setting");
         replaySwitch.IsOn = false;
         var real=perf;
         perf=new MetricSummary();
@@ -262,8 +279,10 @@ public partial class App
         scroll.ChangeView(null, 0, null, true);
         await Task.Delay(100);
         await Capture("battery-trend",content.Children[^1]);
+        await CheckInputDialog();
+        report.Add("PASS input hour dialog");
         await CheckReplayUi();
-        report.Add("PASS replay timeline, sorting, process breakdown, CPU and memory, filter");
+        report.Add("PASS replay timeline, sorting, process breakdown, CPU, memory, reads, writes, filter");
         perf=real;
         Go(7); await AwaitPage();
         await Task.Delay(280);
@@ -296,6 +315,8 @@ public partial class App
             await Press(Elements<Button>(body).First(x => x.Content as string == "保存"));
             Check(button.Content.ToString() == "每日 30 分钟","daily limit save");
         }
+        await CheckAppKeys();
+        report.Add("PASS per-app heatmap, day bounds, duplicate PIDs, alias grouping and switches");
         File.WriteAllLines(System.IO.Path.Combine(dir,"features.txt"),report.Append("PASS"));
         win.Close();
     }

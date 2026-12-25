@@ -41,24 +41,29 @@ public partial class App
                 return;
             }
             var items = Col(10);
-            items.Children.Add(Kv(title, exact));
-            items.Children.Add(Text($"分钟采样  ·  {values.Count} 项", 13, false, Sub));
-            if(level)items.Children.Add(HeatmapNote("各分钟的平均值、最高值和最低值按有效采样计算。",Sub));
-            items.Children.Add(Batch(values, 12, (x, _) =>
+            items.Tag = "Xi.Distribution";
+            items.Children.Add(DialogSummary(title,exact,$"分钟采样  ·  {values.Count} 项"));
+            items.Children.Add(Batch(values, 12, (x, index) =>
             {
                 DateTime date = Local(x[0]);
                 var label = date.ToString(TimeZoneInfo.Local.IsAmbiguousTime(date) ? "HH:mm zzz" : "HH:mm");
                 if(!level)
                 {
                     long amount=metricId==10 ? (long)Convert.ToDouble(x[1]) : L(x[1]);
-                    return Kv(label,$"{Size(amount)}  ·  {amount:N0} 字节");
+                    var quantity = Col(2);
+                    var bytes = Text(Size(amount),14,true);
+                    var detail = Text($"{amount:N0} 字节",12,false,Sub);
+                    bytes.TextAlignment = detail.TextAlignment = Microsoft.UI.Xaml.TextAlignment.Right;
+                    quantity.Children.Add(bytes);
+                    quantity.Children.Add(detail);
+                    return DialogListRow(Pair(Text(label,14,true),quantity),index,6);
                 }
                 var sample=new Level(L(x[1]),L(x[2]),L(x[3]),L(x[4]));
                 var row=Col(3);
                 row.Children.Add(Pair(Text(label,14,true),Text($"平均 {sample.Mean:F1}%",14,true)));
                 string source=metricId!=9?"":L(x[5])==1 ? L(x[6])==1?"  ·  混合供电":"  ·  外接电源" : L(x[6])==1?"  ·  电池供电":"  ·  供电未知";
                 row.Children.Add(HeatmapNote($"最高 {sample.Peak}%（{Local(sample.At):HH:mm:ss}） ·  最低 {sample.Low}%  ·  {sample.Count} 次{source}",Sub));
-                return row;
+                return DialogListRow(row,index);
             }));
             Info(slot, items, "\uE9D9");
         }

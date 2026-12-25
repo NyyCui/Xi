@@ -62,8 +62,6 @@ Write-XiFixture @"
 BEGIN;
 ALTER TABLE usage RENAME TO new_usage;
 CREATE TABLE usage AS SELECT t,app,ms,k,l,r,mid,wheel,px,entries FROM new_usage;
-ALTER TABLE snapshot RENAME TO new_snapshot;
-CREATE TABLE snapshot AS SELECT t,app,ram,cpu,rd,wr,alert FROM new_snapshot;
 ALTER TABLE process_image RENAME TO new_images;
 COMMIT;
 "@
