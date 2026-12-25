@@ -43,7 +43,7 @@ jobs:
             Xi-win-x64.zip
             SHA256SUMS.txt
           if-no-files-found: error
-  prerelease:
+  release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
@@ -53,9 +53,30 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           name: Xi-win-x64
-      - name: Publish beta
+      - name: Publish tagged release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" Xi-win-x64.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "汐 $GITHUB_REF_NAME" --notes "Windows x64，完整解压后运行 Xi.exe。默认在本机统计前台应用、键鼠次数和资源占用。请先阅读仓库中的隐私说明。"
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            mode=--latest
+          elif [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$ ]]; then
+            mode=--prerelease
+          else
+            echo "Invalid release tag" >&2
+            exit 1
+          fi
+          cat > notes.md <<'NOTES'
+          ## 汐 · Windows x64 绿色版
+
+          下载 **Xi-win-x64.zip**，完整解压，进入 Xi 文件夹双击 **Xi.exe**。保留同级 runtime 目录。支持 Windows 10 2004（19041）及以上 x64 系统。可用 SHA256SUMS.txt 校验下载文件。
+
+          - 统计按键次数、每分钟峰值、鼠标点击与位移，按键热力图可单独开启。
+          - 按软件合并前台时长，展开查看进程，回顾 52 周活动并导出每日 CSV。
+          - 任务栏三种样式、桌面贴边细条、CPU 和内存均值与峰值曲线。硬件温度依设备而定。
+
+          首次运行即在本机统计。升级前请从托盘退出并备份数据目录。仅在本人或使用者同意的设备上运行。
+
+          [使用指南](https://github.com/NyyCui/Xi/blob/main/docs/GUIDE.md) · [隐私说明](https://github.com/NyyCui/Xi/blob/main/docs/PRIVACY.md) · [更新记录](https://github.com/NyyCui/Xi/blob/main/CHANGELOG.md)
+          NOTES
+          gh release create "$GITHUB_REF_NAME" Xi-win-x64.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag "$mode" --title "汐 $GITHUB_REF_NAME" --notes-file notes.md
