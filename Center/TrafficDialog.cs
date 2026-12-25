@@ -72,19 +72,19 @@ public partial class App
                 viewer.Content = TrafficBody(result, layout.Width);
             }
         }
-        void OnSize(object sender, SizeChangedEventArgs args) => Fit();
-        Fit();
-        root.SizeChanged += OnSize;
-        openDialog = dialog;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var token = timeout.Token;
         try
         {
-            var pending = dialog.ShowAsync().AsTask();
+            var pending = PresentDialog(dialog, layout, Fit, () =>
+            {
+                busy.IsActive = false;
+                viewer.Content = null;
+            });
             var read = fixture == null
                 ? Task.Run(() => TrafficReport.Read(from, until, catalog, token))
                 : Task.FromResult(fixture);
-            if (await Task.WhenAny(pending, read) == read && !pending.IsCompleted && !closed)
+            if (await Task.WhenAny(pending, read) == read && !pending.IsCompleted && !closed && !dismissingDialog)
             {
                 result = await read;
                 busy.IsActive = false;
@@ -108,15 +108,7 @@ public partial class App
         finally
         {
             timeout.Cancel();
-            root.SizeChanged -= OnSize;
-            openDialog = null;
-            if (!closed)
-            {
-                busy.IsActive = false;
-                viewer.Content = null;
-                dialog.Content = null;
-                layout.Children.Clear();
-            }
+            if (openDialog == dialog && !dismissingDialog && !closed) dialog.Hide();
         }
     }
 }

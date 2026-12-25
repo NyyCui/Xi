@@ -125,9 +125,7 @@ public partial class App : Application
                 root.DispatcherQueue.TryEnqueue(() =>
                 {
                     if (closed || moving || exitPending) return;
-                    openDialog?.Hide();
-                    ResetLedger();
-                    Go((int)w);
+                    DismissDialogThen(() => { ResetLedger(); Go((int)w); });
                 });
                 return 0;
             }
@@ -274,13 +272,17 @@ public partial class App : Application
         log.Add("Day/week/month/year chart totals OK");
         foreach (int width in new[] { 865, 620 })
         {
-            win.AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(width * Scale), (int)(635 * Scale)));
+            // Off-screen test windows may change monitor/DPI during placement.
+            // Reapply the requested DIP size after the scaled frame settles.
             for (int i = 0; i < 60; i++)
             {
+                if (i % 20 == 0)
+                    win.AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(width * Scale), (int)(635 * Scale)));
                 await Task.Delay(40);
                 if (Math.Abs(root.ActualWidth - width) < 32) break;
             }
-            if (Math.Abs(root.ActualWidth - width) >= 32) throw new Exception("Window did not resize");
+            if (Math.Abs(root.ActualWidth - width) >= 32)
+                throw new Exception($"Resize to {width} failed, got {root.ActualWidth} DIP at scale {Scale}");
             Go(0); await AwaitPage(); await Task.Delay(240);
             await Capture("compact-" + width);
             log.Add($"Width={root.ActualWidth}, scroll={scroll.ViewportWidth}, content={content.ActualWidth}");

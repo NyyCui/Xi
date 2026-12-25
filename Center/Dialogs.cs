@@ -7,6 +7,71 @@ namespace Xi;
 
 public partial class App
 {
+    bool dismissingDialog;
+    Action? afterDialog;
+
+    // Keep native modal focus, Escape, and the built-in backdrop animation.
+    // A navigation request or settings save can arrive during that animation.
+    void DismissDialogThen(Action next)
+    {
+        if (closed || moving || exitPending) return;
+        if (openDialog == null) { next(); return; }
+        afterDialog = next;
+        if (!dismissingDialog) openDialog.Hide();
+    }
+
+    async Task PresentDialog(ContentDialog dialog, Grid layout, Action fit, Action release)
+    {
+        if (closed || moving || exitPending || openDialog != null) return;
+        fit();
+        var pageHost = content;
+        // On return from a chart tap, WinUI can restore focus to a control
+        // outside the viewport (e.g. a date selector above the chart).
+        // Intercept its auto-scroll on the page only, never inside the modal.
+        void KeepPosition(UIElement sender, BringIntoViewRequestedEventArgs e) => e.Handled = true;
+        void Resize(object sender, SizeChangedEventArgs e) { if (!dismissingDialog) fit(); }
+        void Closing(ContentDialog sender, ContentDialogClosingEventArgs e) => dismissingDialog = true;
+        void Release(object sender, RoutedEventArgs? e)
+        {
+            layout.Unloaded -= Release;
+            if (closed) return;
+            dialog.Content = null;
+            layout.Children.Clear();
+            release();
+        }
+        pageHost.BringIntoViewRequested += KeepPosition;
+        root.SizeChanged += Resize;
+        dialog.Closing += Closing;
+        openDialog = dialog;
+        bool hitTest = rail.IsHitTestVisible;
+        try
+        {
+            // The popup stops hit-testing at the start of its exit animation.
+            // A second click must not land on a chart or button underneath.
+            rail.IsHitTestVisible = false;
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            root.SizeChanged -= Resize;
+            dialog.Closing -= Closing;
+            pageHost.BringIntoViewRequested -= KeepPosition;
+            openDialog = null;
+            dismissingDialog = false;
+            var next = afterDialog;
+            afterDialog = null;
+            if (!closed)
+            {
+                rail.IsHitTestVisible = hitTest;
+                // ShowAsync and visual-tree removal need not complete in the
+                // same frame. Never empty a still-attached popup.
+                if (layout.IsLoaded) layout.Unloaded += Release;
+                else Release(layout, null);
+                if (!moving && !exitPending) next?.Invoke();
+            }
+        }
+    }
+
     (ContentDialog Dialog, Grid Layout, Button Close) DialogFrame(string title)
     {
         var dialog = new ContentDialog
@@ -26,7 +91,10 @@ public partial class App
         layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new());
         dialog.Content = layout;
-        var close = Flat(Icon("\uE711", 14), dialog.Hide, "关闭");
+        var close = Flat(Icon("\uE711", 14), () =>
+        {
+            if (openDialog == dialog && !dismissingDialog) dialog.Hide();
+        }, "关闭");
         close.Height = close.Width = 32;
         close.CornerRadius = new CornerRadius(8);
         close.FocusVisualPrimaryThickness = new Thickness(1);
@@ -78,37 +146,20 @@ public partial class App
         {
             layout.Width = Math.Clamp(root.ActualWidth - 46, 220, notice ? 414 : 548);
             layout.MaxHeight = Math.Clamp(root.ActualHeight - 52, 170, 590);
+            if (body is FrameworkElement { Tag: "Xi.Replay" }) layout.Height = layout.MaxHeight;
         }
-        void ResizeDialog(object sender, SizeChangedEventArgs e) => Fit();
-        Fit();
-        root.SizeChanged += ResizeDialog;
-        openDialog = dialog;
-        try
+        var pending = PresentDialog(dialog, layout, Fit, () => inset.Child = null);
+        if (captureId != null)
         {
-            var pending = dialog.ShowAsync();
-            if (captureId != null)
+            try
             {
-                try
-                {
-                    await Task.Delay(420);
-                    if (!layout.IsLoaded || layout.ActualWidth < 200 || layout.ActualHeight > root.ActualHeight || scroll.ScrollableWidth > 1)
-                        throw new Exception("Information dialog sizing failed");
-                    await Capture(captureId, layout);
-                }
-                finally { dialog.Hide(); }
+                await Task.Delay(420);
+                if (!layout.IsLoaded || layout.ActualWidth < 200 || layout.ActualHeight > root.ActualHeight || scroll.ScrollableWidth > 1)
+                    throw new Exception("Information dialog sizing failed");
+                await Capture(captureId, layout);
             }
-            await pending;
+            finally { dialog.Hide(); }
         }
-        finally
-        {
-            openDialog = null;
-            root.SizeChanged -= ResizeDialog;
-            if (!closed)
-            {
-                dialog.Content = null;
-                layout.Children.Clear();
-                inset.Child = null;
-            }
-        }
+        await pending;
     }
 }

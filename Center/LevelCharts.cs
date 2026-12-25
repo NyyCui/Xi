@@ -248,11 +248,13 @@ public partial class App
         Select(selected);
         plot.SizeChanged+=(_,_)=>Render();
         plot.PointerMoved+=(_,e)=>{
+            if(openDialog!=null)return;
             double x=e.GetCurrentPoint(plot).Position.X;
             if(x<left||x>left+width)Clear(); else Hover(Bin(x));
         };
         plot.PointerExited+=(_,_)=>Clear();
         plot.Tapped+=(_,e)=>{
+            Clear();
             double x=e.GetPosition(plot).X;
             if(x<left || x>left+width || range!=period || from!=start)return;
             int i=Bin(x);

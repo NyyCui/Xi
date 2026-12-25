@@ -1,0 +1,308 @@
+using Microsoft.Data.Sqlite;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Xi;
+
+public partial class App
+{
+    // A dialog may close or be folded while the icon catalog is resolving names.
+    // Serialize only the SQLite reads; migration waits for the last queued reader.
+    Task replayTail = Task.CompletedTask;
+    Task<T> ReplayQuery<T>(Func<SqliteConnection,T> read)
+    {
+        string folder = dir;
+        var previous = replayTail;
+        var job = Task.Run(async () =>
+        {
+            try { await previous.ConfigureAwait(false); }
+            catch (Exception) { /* The requesting view handles its own read error. */ }
+            using var reader = OpenReader(folder);
+            return read(reader);
+        });
+        replayTail = job;
+        return job;
+    }
+
+    const string ReplayHelp = "每 5 分钟记录一次，高负载时提高采样频率。保留近 30 天，最多 50 万条进程记录。";
+    UIElement ReplayPanel()
+    {
+        bool appsOn = Opt("Apps",1) != 0;
+        var toggle = new ToggleSwitch {
+            IsOn = appsOn && Opt("Replay") != 0, IsEnabled = appsOn,
+            OnContent = "开", OffContent = "关", MinWidth = 85
+        };
+        AutomationProperties.SetName(toggle,"记录性能回溯");
+        var note = HeatmapNote("", Sub);
+        void Explain()
+        {
+            note.Text = !appsOn ? "请先在设置中开启「记录前台应用与进程」。" :
+                toggle.IsOn ? "点选日曲线中的小时，展开有快照的分钟查看应用排行。" :
+                "开启后在本机记录进程名称、路径、CPU 和内存占用。" + ReplayHelp;
+        }
+        Explain();
+        toggle.Toggled += (_,_) =>
+        {
+            if ((Opt("Replay") != 0) != toggle.IsOn) Save("Replay", toggle.IsOn ? 1 : 0);
+            toggle.IsOn = Opt("Replay") != 0;
+            Explain();
+        };
+        var link = Flat(Text("最近快照  ›",13,true,Accent), RecentReplay,"查看所选时段最近的应用排行");
+        var label = Col(2);
+        label.Children.Add(Text("性能回溯",15,true));
+        label.Children.Add(note);
+        var title = Leading(Icon("\uE81C",19,Accent),label);
+        return tiny ? Panel("",title,Pair(link,toggle)) : Panel("",Pair(title,Row(link,toggle)));
+    }
+
+    bool replayPending;
+    async void RecentReplay()
+    {
+        if (closed || moving || openDialog != null || replayPending) return;
+        int revision = version;
+        long from = From, until = To;
+        replayPending = true;
+        try
+        {
+            var points = await ReplayQuery(reader => ReplayStore.Points(reader,from,until,24));
+            if (closed || moving || revision != version || openDialog != null) return;
+            if (points.Count == 0)
+            {
+                Info("性能回溯", HeatmapNote("所选时段还没有进程快照。开启回溯后，首次采样需要一点时间。", Sub));
+                return;
+            }
+            Info("性能回溯", ReplayView(points, false, true), "\uE81C");
+        }
+        catch (Exception) { if (!closed && !moving && revision == version) Info("性能回溯",Text("暂时无法读取快照，请稍后重试。")); }
+        finally { replayPending = false; }
+    }
+
+    static string Trigger(ReplayPoint p) => p.Legacy ? "工作集快照" : p.Reason switch
+    {
+        1 => "CPU 高负载", 2 => "高内存", 3 => "CPU 与内存高负载", _ => "定时"
+    };
+
+    UIElement ReplayView(IReadOnlyList<ReplayPoint> points, bool memory, bool dates = false)
+    {
+        var host = Col(9);
+        if (dates) host.MinHeight = Math.Min(345,Math.Max(0,root.ActualHeight-205));
+        var stamp = new ComboBox { MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var p in points)
+        {
+            var when = Local(p.Stamp);
+            string format = dates ? "MM-dd HH:mm:ss" : "HH:mm:ss";
+            if (TimeZoneInfo.Local.IsAmbiguousTime(when)) format += " zzz";
+            stamp.Items.Add(when.ToString(format) + "   ·   " + Trigger(p));
+        }
+        stamp.SelectedIndex = 0;
+        AutomationProperties.SetName(stamp,"选择快照时间");
+        var ranks = Col(4);
+        var caption = HeatmapNote("",Sub);
+        var cpu = new Button { Content = "CPU" };
+        var ram = new Button { Content = "内存" };
+        var sort = Row(cpu,ram);
+        sort.Spacing = 4;
+        if (tiny) { host.Children.Add(stamp); host.Children.Add(sort); }
+        else host.Children.Add(Pair(stamp, sort));
+        host.Children.Add(caption);
+        host.Children.Add(ranks);
+        int request = 0;
+        List<ReplayGroup>? rows = null;
+        ReplayPoint selected = points[0];
+        cpu.Click += (_,_) => Sort(false);
+        ram.Click += (_,_) => Sort(true);
+        void Sort(bool byMemory)
+        {
+            memory = byMemory;
+            Render();
+        }
+        void Render()
+        {
+            bool byMemory = memory || selected.Legacy;
+            cpu.IsEnabled = !selected.Legacy;
+            cpu.Style = (Style)Resources[byMemory ? "DefaultButtonStyle" : "AccentButtonStyle"];
+            ram.Style = (Style)Resources[byMemory ? "AccentButtonStyle" : "DefaultButtonStyle"];
+            caption.Text = selected.Legacy ? "工作集快照只展示内存排行。" :
+                $"CPU 为采样前 {selected.SpanMs / 1000d:0.#} 秒的平均占用，内存为采样时的工作集。";
+            if (rows == null) return;
+            ranks.Children.Clear();
+            if (rows.Count == 0) { ranks.Children.Add(Empty("这份快照已过期或已被清理。")); return; }
+            var sorted = rows.OrderByDescending(g => byMemory ? g.Ram : g.Cpu).ToList();
+            double max = byMemory ? sorted[0].Ram : 100;
+            bool legacy = selected.Legacy;
+            if (!tiny && !legacy)
+            {
+                var titles = Pair(Text("应用",12,false,Sub), ReplayValues("CPU","内存",byMemory,true));
+                titles.Margin = new Thickness(6,3,30,0);
+                ranks.Children.Add(titles);
+            }
+            ranks.Children.Add(Batch(sorted, 5, (g,_) => ReplayRow(g,byMemory,legacy,max)));
+        }
+        async void Read()
+        {
+            if (stamp.SelectedIndex < 0 || !host.IsLoaded || moving || closed) return;
+            int token = ++request;
+            var point = selected = points[stamp.SelectedIndex];
+            rows = null;
+            Render();
+            // A short read should replace rows in one frame without flashing a loading label.
+            ranks.MinHeight = ranks.ActualHeight;
+            ranks.IsHitTestVisible = false;
+            try
+            {
+                bool order = memory || point.Legacy;
+                var query = ReplayQuery(reader => ReplayStore.Read(reader,point,catalog,order));
+                if (await Task.WhenAny(query,Task.Delay(180)) != query &&
+                    !closed && !moving && !dismissingDialog && token == request && host.IsLoaded)
+                {
+                    ranks.Children.Clear();
+                    ranks.Children.Add(Text("正在读取应用排行…",12,false,Sub));
+                }
+                var result = await query;
+                if (closed || moving || dismissingDialog || token != request || !host.IsLoaded) return;
+                ranks.MinHeight = 0;
+                ranks.IsHitTestVisible = true;
+                rows = result;
+                Render();
+            }
+            catch (Exception)
+            {
+                if (closed || moving || dismissingDialog || token != request || !host.IsLoaded) return;
+                ranks.MinHeight = 0;
+                ranks.IsHitTestVisible = true;
+                ranks.Children.Clear();
+                ranks.Children.Add(HeatmapNote("快照暂时不可用，请重新打开。",Sub));
+            }
+        }
+        stamp.SelectionChanged += (_,_) => Read();
+        host.Loaded += (_,_) => Read();
+        host.Unloaded += (_,_) => request++;
+        return host;
+    }
+
+    UIElement ReplayValues(string cpu,string ram,bool memory,bool heading = false)
+    {
+        var numbers = Row();
+        numbers.Spacing = 8;
+        void Field(string text,double width,bool selected)
+        {
+            var value = Text(text,12,selected && !heading,selected ? LevelInk(memory ? 1 : 0) : Sub);
+            value.Width = width;
+            value.TextAlignment = TextAlignment.Right;
+            numbers.Children.Add(value);
+        }
+        Field(cpu,54,!memory);
+        Field(ram,79,memory);
+        return numbers;
+    }
+
+    UIElement ReplayRow(ReplayGroup g, bool memory, bool legacy, double max)
+    {
+        static string Percent(double value) => value is > 0 and < .1 ? "<0.1%" : $"{value:F1}%";
+        string Values(double cpu,long ram) => legacy ? Size(ram) :
+            memory ? $"{Size(ram)}  ·  {Percent(cpu)}" : $"{Percent(cpu)}  ·  {Size(ram)}";
+        string state = legacy ? "工作集" : g.Foreground ? "前台" : "后台";
+        string ink = LevelInk(memory ? 1 : 0);
+        var title = Col(4);
+        var name = Text(g.Product.Title,13,true);
+        var label = Text(state,11,g.Foreground,g.Foreground ? Accent : Sub);
+        title.Children.Add(Pair(name,label));
+        title.Children.Add(Meter(max > 0 ? (memory ? g.Ram : g.Cpu)/max : 0,ink,4));
+        var summary = Values(g.Cpu,g.Ram);
+        var value = legacy || tiny ? Text(summary,12,true,ink) : ReplayValues(Percent(g.Cpu),Size(g.Ram),memory);
+        FrameworkElement line = tiny ? title : Pair(title,value);
+        if (tiny) title.Children.Add(value);
+        var head = Leading(SoftwareIcon(g.Product.Path,g.Product.Title,26,true),line);
+        return Disclosure(head, g.Product.Title + " · " + summary, () =>
+        {
+            var members = g.Members.OrderByDescending(p => memory ? p.Ram : p.Cpu).ToList();
+            return Batch(members,8,(p,_) =>
+            {
+                var item = Col(2);
+                var exe = Text(p.Exe,12,true);
+                ToolTipService.SetToolTip(exe,p.Exe);
+                string id = p.Pid > 0 ? $"PID {p.Pid}" : legacy ? "历史汇总" : "其余进程合计";
+                item.Children.Add(Pair(exe,Text(id + (p.Foreground ? " · 前台" : ""),11,false,Sub)));
+                item.Children.Add(Text(legacy ? Size(p.Ram) : $"CPU {Percent(p.Cpu)}    内存 {Size(p.Ram)}",12,false,Sub));
+                return item;
+            });
+        });
+    }
+
+    async void ReplayMinutes(string slot,string title,string exact,bool memory,List<object[]> values,long from,long until)
+    {
+        if (replayPending) return;
+        replayPending = true;
+        int revision = version;
+        try
+        {
+            var points = await ReplayQuery(reader => ReplayStore.Points(reader,from,until));
+            if (closed || moving || revision != version || openDialog != null) return;
+            Info(slot, ReplayMinutesBody(title,exact,memory,values,points),"\uE9D9");
+        }
+        catch (Exception)
+        {
+            if (!closed && !moving && revision == version)
+                Info(slot,Text("读取性能回溯失败，请刷新后重试。"));
+        }
+        finally { replayPending = false; }
+    }
+
+    StackPanel ReplayMinutesBody(string title,string exact,bool memory,List<object[]> values,List<ReplayPoint> points)
+    {
+        var byMinute = points.ToLookup(p => p.Stamp / 60);
+        var minutes = values.Select(x =>
+        {
+            long t = L(x[0]);
+            var sample = new Level(L(x[1]),L(x[2]),L(x[3]),L(x[4]));
+            var samples = byMinute[t/60].OrderBy(p => Math.Abs(p.Stamp - sample.At)).ToArray();
+            return (Time:t, Value:sample, Points:samples);
+        }).ToList();
+        var ink = LevelInk(memory ? 1 : 0);
+        var body = Col(10);
+        if (points.Count != 0) body.Tag = "Xi.Replay";
+        body.Children.Add(Pair(Text(title,14,true,ink),Text(exact,13,true)));
+        var list = new Border();
+        int recorded = minutes.Count(m => m.Points.Length > 0);
+        var filter = new ComboBox { MinWidth = 112 };
+        filter.Items.Add("时间倒序");
+        filter.Items.Add("峰值优先");
+        if (recorded > 0) filter.Items.Add("仅有快照");
+        filter.SelectedIndex = 0;
+        AutomationProperties.SetName(filter,"分钟明细排序和筛选");
+        var hint = recorded > 0 ? $"{minutes.Count} 分钟中有 {recorded} 分钟可展开查看应用排行" :
+            Opt("Replay") == 0 || Opt("Apps",1) == 0 ? "本小时没有应用快照，可在资源监控页开启性能回溯。" :
+            "本小时没有对应的应用快照。";
+        body.Children.Add(Pair(HeatmapNote(hint,Sub),filter));
+        body.Children.Add(list);
+        void Populate()
+        {
+            var sorted = filter.SelectedIndex switch
+            {
+                1 => minutes.OrderByDescending(x => x.Value.Peak).ThenByDescending(x => x.Value.Mean).ToList(),
+                2 => minutes.Where(x => x.Points.Length > 0).ToList(),
+                _ => minutes
+            };
+            list.Child = Batch(sorted,12,(entry,_) =>
+            {
+                var (time,sample,shots) = entry;
+                DateTime date = Local(time);
+                string label = date.ToString(TimeZoneInfo.Local.IsAmbiguousTime(date) ? "HH:mm zzz" : "HH:mm");
+                var row = Col(4);
+                var name = Text(label,14,true);
+                bool has = shots.Length > 0;
+                var left = has ? Row(name,Text(shots[0].Legacy ? "内存快照" : $"{shots.Length} 份快照",11,true,Accent)) : Row(name);
+                row.Children.Add(Pair(left,Text($"平均 {sample.Mean:F1}%",13,true,ink)));
+                row.Children.Add(Meter(sample.Mean / 100,ink,3));
+                row.Children.Add(HeatmapNote($"峰值 {sample.Peak}% · {Local(sample.At):HH:mm:ss}     最低 {sample.Low}%     采样 {sample.Count} 次",Sub));
+                if (has) return Disclosure(row,label+" 应用排行",() => ReplayView(shots,memory));
+                row.Margin = new Thickness(6,7,30,7);
+                return row;
+            });
+        }
+        filter.SelectionChanged += (_,_) => Populate();
+        Populate();
+        return body;
+    }
+}

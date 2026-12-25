@@ -35,6 +35,11 @@ public partial class App
             }
             var values = Query($"SELECT min(t),{expression} FROM metrics WHERE t>=$p0 AND t<$p1 AND rowid<=$p2 GROUP BY t/60 ORDER BY min(t) DESC",
                 quarter??Stamp(start.AddHours(h)), quarter+900??Stamp(start.AddHours(h + 1)),perf.LastRow).Where(x => x[1] is not DBNull && (!level || L(x[2])>0)).ToList();
+            if (metricId is 3 or 4)
+            {
+                ReplayMinutes(slot,title,exact,metricId == 4,values,Stamp(start.AddHours(h)),Stamp(start.AddHours(h + 1)));
+                return;
+            }
             var items = Col(10);
             items.Children.Add(Kv(title, exact));
             items.Children.Add(Text($"分钟采样  ·  {values.Count} 项", 13, false, Sub));

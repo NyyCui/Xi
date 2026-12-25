@@ -16,6 +16,104 @@ public partial class App
         for (int i=0; i<VisualTreeHelper.GetChildrenCount(node); i++)
             foreach (var child in Elements<T>(VisualTreeHelper.GetChild(node,i))) yield return child;
     }
+    async Task CheckReplayUi()
+    {
+        await Task.Run(ReplayStore.Check);
+        if (!test || core != 0 || System.IO.Path.GetFileName(dir) != "testdata")
+            throw new InvalidOperationException("Replay test needs an isolated database");
+        using var writer = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder {
+            DataSource = System.IO.Path.Combine(dir, "activity.db"), Pooling = false,
+            Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadWrite }.ToString());
+        writer.Open();
+        using var q = writer.CreateCommand();
+        long t = From + 15*3600 + 51*60;
+        q.CommandText = "SELECT count(*) FROM replay WHERE t >= $t AND t < $t + 60";
+        q.Parameters.AddWithValue("$t", t);
+        if (Convert.ToInt64(q.ExecuteScalar()) != 0) throw new Exception("Replay fixture occupied");
+        q.CommandText = """
+            INSERT INTO replay(t,span_ms,app,pid,cpu,ram,fg,path,reason) VALUES
+            ($t+21,4000,'Weixin.exe',401,2712,536870912,1,NULL,1),
+            ($t+21,4000,'WeChatAppEx.exe',402,1133,134217728,0,NULL,1),
+            ($t+21,4000,'chrome.exe',410,2300,2684354560,0,NULL,1),
+            ($t+21,4000,'Code.exe',411,1480,805306368,0,NULL,1),
+            ($t+21,4000,'explorer.exe',412,740,201326592,0,NULL,1),
+            ($t+21,4000,'Xi.exe',413,12,22124544,0,NULL,1),
+            ($t+43,6000,'chrome.exe',410,5733,2147483648,1,NULL,2),
+            ($t+43,6000,'Weixin.exe',401,202,636870912,0,NULL,2),
+            ($t+43,6000,'explorer.exe',412,125,225326592,0,NULL,2),
+            ($t+43,6000,'Code.exe',411,615,811306368,0,NULL,2),
+            ($t+43,6000,'Xi.exe',413,5,22124544,0,NULL,2)
+            """;
+        q.ExecuteNonQuery();
+        try
+        {
+            var points = ReplayStore.Points(db,t,t+60);
+            var body = ReplayMinutesBody("CPU 占用","均值 79.7%  ·  峰值 100%",false,
+                [[t+61,96,2,22,75*HistoryIndex.Unit-t-67],
+                 [t+21,298,3,98,101*HistoryIndex.Unit-t-21],
+                 [t-59,84,1,84,85*HistoryIndex.Unit-t+59]],points);
+            var operation = ShowInfo("15:00 – 16:00",body,icons[1]);
+            try
+            {
+                await Task.Delay(400);
+                if (openDialog?.Content is not Grid layout) throw new Exception("Replay dialog missing");
+                var filter = Elements<ComboBox>(body).First();
+                filter.SelectedIndex = 1;
+                await Task.Delay(125);
+                var toggle = Elements<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>(body)
+                    .First(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b).Contains("应用排行"));
+                toggle.IsChecked = true;
+                async Task WaitText(string value)
+                {
+                    for (int i=0;i<35;i++)
+                    {
+                        await Task.Delay(75);
+                        if (Elements<TextBlock>(body).Any(x => x.Text.Contains(value))) return;
+                    }
+                    throw new Exception("Replay view missing " + value);
+                }
+                await WaitText("微信");
+                await Task.Delay(300);
+                if (Elements<ScrollViewer>(layout).Any(s => s.ScrollableWidth > 1))
+                    throw new Exception("Replay horizontal overflow");
+                await Capture("replay",layout);
+                var app = Elements<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>(body)
+                    .First(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b).StartsWith("微信"));
+                app.IsChecked = true;
+                await WaitText("PID 402");
+                app.IsChecked = false;
+                var ram = Elements<Button>(body).First(b => b.Content as string == "内存");
+                ((IInvokeProvider)new ButtonAutomationPeer(ram).GetPattern(PatternInterface.Invoke)).Invoke();
+                await Task.Delay(180);
+                var firstApp = Elements<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>(body)
+                    .Select(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b))
+                    .First(n => n.Contains("GB") || n.Contains("MB"));
+                if (!firstApp.StartsWith("Google Chrome")) throw new Exception("Memory sort");
+                var stamps = Elements<ComboBox>(body).First(b => b != filter);
+                stamps.SelectedIndex = 1;
+                await WaitText("57.3%");
+                toggle.IsChecked = false;
+                filter.SelectedIndex = 2;
+                await Task.Delay(150);
+                if (Elements<TextBlock>(body).Any(x => x.Text=="15:52")) throw new Exception("Replay filter");
+            }
+            finally { openDialog?.Hide(); await operation; }
+            int theme = Opt("Theme");
+            Save("Theme",2);
+            try
+            {
+                await Task.Delay(180);
+                await ShowInfo("性能回溯",ReplayView(points,true,true),icons[1],"replay-dark");
+            }
+            finally { Save("Theme",theme); }
+        }
+        finally
+        {
+            q.CommandText = "DELETE FROM replay WHERE t >= $t AND t < $t + 60";
+            q.ExecuteNonQuery();
+        }
+    }
+
     async Task CheckFeatures()
     {
         var report = new List<string>();
@@ -100,6 +198,12 @@ public partial class App
         await Press(Elements<Button>(content.Children[0]).First(b=>b.Content as string=="全部"));
         Save("Density",1);
         Go(1); await AwaitPage();
+        var replaySwitch = Elements<ToggleSwitch>(content).First(b =>
+            Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "记录性能回溯");
+        Check(!replaySwitch.IsOn,"replay off by default");
+        replaySwitch.IsOn = true;
+        Check(Opt("Replay") == 1 && Opt("History") == 0,"independent replay setting");
+        replaySwitch.IsOn = false;
         var real=perf;
         perf=new MetricSummary();
         int[] averages=[24,31,14,2,29,53,37];
@@ -133,7 +237,33 @@ public partial class App
             Check(levelModes[0]==index,"chart mode "+index);
             if(index==1)Check(Elements<TextBlock>(cpu).Any(e=>e.Text=="53.4%"),"highest average 53.4 percent");
         }
+        // A chart tap can leave focus on a control above the viewport. Exercise
+        // native focus restoration while the resource page is scrolled.
+        var currentPage = content;
+        int revision = version;
+        scroll.ChangeView(null, scroll.ScrollableHeight, null, true);
+        await Task.Delay(125);
+        double offset = scroll.VerticalOffset;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var operation = ShowInfo("15:00 – 16:00", Kv("CPU 占用", "100%"), icons[1]);
+            await Task.Delay(350);
+            if (openDialog?.Content is not Grid modal) throw new Exception("Missing chart dialog");
+            var close = Elements<Button>(modal).First(b =>
+                Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "关闭");
+            openDialog.Closing += (_, _) => ((FrameworkElement)currentPage.Children[0]).StartBringIntoView();
+            await Press(close);
+            await operation.WaitAsync(TimeSpan.FromSeconds(3));
+            await Task.Delay(100);
+            Check(openDialog == null && rail.IsHitTestVisible && version == revision &&
+                ReferenceEquals(currentPage, scroll.Content) && ReferenceEquals(cpu, content.Children[^3]) &&
+                Math.Abs(scroll.VerticalOffset - offset) < 1, "closing details preserves chart and scroll " + attempt);
+        }
+        scroll.ChangeView(null, 0, null, true);
+        await Task.Delay(100);
         await Capture("battery-trend",content.Children[^1]);
+        await CheckReplayUi();
+        report.Add("PASS replay timeline, sorting, process breakdown, CPU and memory, filter");
         perf=real;
         Go(7); await AwaitPage();
         await Task.Delay(280);

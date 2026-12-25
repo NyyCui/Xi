@@ -48,6 +48,15 @@ Solid lines show averages and dashed lines show peaks. Click an hour to see what
 
 ![CPU and memory trends](docs/images/trends.png)
 
+To see which apps were busy during a slowdown, enable **性能回溯** in 资源监控. Next time, click the hour, sort by peak and expand a minute with a snapshot. Switch between CPU and memory rankings or open an app to see its processes.
+
+<details>
+<summary>View a performance snapshot with sample data</summary>
+
+<img src="docs/images/replay.png" width="548" alt="CPU and memory use by app at a selected time">
+
+</details>
+
 You can also check app traffic, disk usage, battery wear, system events and CPU or GPU temperatures on supported hardware.
 
 ## Get started

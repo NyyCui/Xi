@@ -44,7 +44,7 @@ struct Config
     int taskBackground = 0, taskOpacity = 92;
     bool taskSeparators = false;
     bool taskbar = false, taskHide = true;
-    bool keys, mouse, apps, heat, net, snap, top, hide, glass, video, remind, alert, history, low;
+    bool keys, mouse, apps, heat, net, snap, top, hide, glass, video, remind, alert, history, replayEnabled, low;
 } cfg;
 struct Counts
 {
@@ -337,6 +337,11 @@ struct SampleKey
     auto operator<=>(const SampleKey &) const = default;
 };
 map<SampleKey, MinuteStats> pendingMetrics;
+namespace replay
+{
+void reset();
+void sample(U now, int cpu, int ram);
+}
 void monitor()
 {
     U now = GetTickCount64(), elapsed = prevTick ? now - prevTick : 0;
@@ -416,6 +421,7 @@ void monitor()
         s.elapsed += elapsed;
     }
     sensors::tick();
+    replay::sample(now, cpuValid ? perf.cpu : -1, ramValid ? perf.ram : -1);
 }
 bool sql(const char *s)
 {
@@ -456,6 +462,9 @@ bool initDb()
                "CREATE TABLE IF NOT EXISTS snapshot(t INTEGER,app TEXT,ram INTEGER,cpu INTEGER,rd INTEGER,wr "
                "INTEGER,alert INTEGER,image_id INTEGER);"
                "CREATE INDEX IF NOT EXISTS st ON snapshot(t);"
+               "CREATE TABLE IF NOT EXISTS replay(t INTEGER,span_ms INTEGER,app TEXT,pid INTEGER,cpu INTEGER,"
+               "ram INTEGER,fg INTEGER,path TEXT,reason INTEGER);"
+               "CREATE INDEX IF NOT EXISTS replay_t ON replay(t);"
                "CREATE TABLE IF NOT EXISTS link(t INTEGER,duration INTEGER,connected INTEGER,wireless INTEGER,ethernet "
                "INTEGER,peakRx INTEGER,peakTx INTEGER);"
                "CREATE INDEX IF NOT EXISTS lt ON link(t);"
@@ -726,7 +735,10 @@ void configure()
     cfg.remind = opt(L"Remind");
     cfg.alert = opt(L"Alert");
     cfg.history = opt(L"History");
+    cfg.replayEnabled = opt(L"Replay");
     cfg.low = opt(L"Low");
+    if (!prevTick || !cfg.apps || !cfg.replayEnabled || inactive())
+        replay::reset();
     extrasConfigure();
     cfg.taskbar = taskBenchmark || opt(L"Taskbar") != 0;
     cfg.taskBackground = clamp(opt(L"TaskBackground"), 0, 2);
@@ -844,14 +856,18 @@ struct Snapshot
 {
     ProcessImage image;
     U ram = 0, read = 0, write = 0, cpu = 0;
+    int share = 0; // replay only, in 1/100 of a percent of total CPU capacity
+    bool foreground = false;
 };
 struct SnapshotGroup
 {
     U ram = 0;
+    int share = 0;
     vector<Snapshot> instances;
     void append(Snapshot row)
     {
         ram += row.ram;
+        share += row.share;
         instances.push_back(move(row));
     }
 };
@@ -949,7 +965,7 @@ void capture(bool alert)
     if (!saveSnapshot(groups, alert, time(nullptr)))
         event(L"进程快照未能写入");
 }
-U monthlyCheck;
+#include "replay.h"
 void trafficWarning()
 {
     if (cfg.limit <= 0 || !cfg.net)
@@ -1111,6 +1127,7 @@ void transition(bool &flag, bool value, const wchar_t *label)
     if (!inactive())
         flush();
     flag = value;
+    replay::reset();
     event(label);
     prevTick = 0;
     activeMs = reminded = 0;
@@ -1258,9 +1275,12 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             if (!testing)
             {
                 trafficWarning();
-                if (!monthlyCheck || GetTickCount64() - monthlyCheck >= 300000)
+                // Without replay there is no paired read to share with the older snapshot.
+                static U lastLegacy;
+                if (cfg.apps && cfg.history && !cfg.replayEnabled &&
+                    (!lastLegacy || GetTickCount64() - lastLegacy >= 300000))
                 {
-                    monthlyCheck = GetTickCount64();
+                    lastLegacy = GetTickCount64();
                     capture(false);
                 }
             }

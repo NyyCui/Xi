@@ -150,69 +150,53 @@ public partial class App
             showTab = Select;
             Select(current, false);
         }
-        void Resized(object sender, SizeChangedEventArgs args) => Fit();
         var opened = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        dialog.Opened += (_, _) => opened.TrySetResult(true);
-        Fit();
-        root.SizeChanged += Resized;
-        openDialog = dialog;
-        try
+        if (captureId != null) dialog.Opened += (_, _) => opened.TrySetResult(true);
+        var pending = PresentDialog(dialog, layout, Fit, () =>
         {
-            var pending = dialog.ShowAsync();
-            if (captureId != null)
+            showTab = null;
+            Array.Clear(buttons);
+            live.Children.Clear();
+            summary.Child = null;
+            viewer.Content = null;
+        });
+        if (captureId != null)
+        {
+            try
             {
-                try
+                await opened.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                await Task.Delay(475);
+                if (viewer.ScrollableWidth > 1 || layout.ActualWidth > root.ActualWidth || layout.ActualHeight > root.ActualHeight)
+                    throw new Exception("Application details overflow");
+                await Capture(captureId, layout);
+                if (captureId == "detail-compact")
                 {
-                    await opened.Task.WaitAsync(TimeSpan.FromSeconds(4));
-                    await Task.Delay(475);
-                    if (viewer.ScrollableWidth > 1 || layout.ActualWidth > root.ActualWidth || layout.ActualHeight > root.ActualHeight)
-                        throw new Exception("Application details overflow");
-                    await Capture(captureId, layout);
-                    if (captureId == "detail-compact")
-                    {
-                        win.AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(482 * Scale), (int)(570 * Scale)));
-                        await Task.Delay(340);
-                        if (previous?.Slim != true || viewer.ScrollableWidth > 1) throw new Exception("Narrow details layout failed");
-                        await Capture("detail-slim", layout);
-                    }
-                    if (captureId == "detail-1")
-                    {
-                        double height = layout.ActualHeight;
-                        showTab!(1, true);
-                        await Task.Delay(230);
-                        await Capture("detail-history", layout);
-                        if (tabs.Length > 2)
-                        {
-                            showTab(2, true);
-                            if (liveSample is { } running) await running;
-                            await Task.Delay(230);
-                            if (live.Children.Count < 2) throw new Exception("Current processes did not load");
-                            await Capture("detail-running", layout);
-                        }
-                        if (previous?.Short == false && Math.Abs(layout.ActualHeight - height) > 1)
-                            throw new Exception("Details changed height");
-                        showTab(0, false);
-                    }
+                    win.AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(482 * Scale), (int)(570 * Scale)));
+                    await Task.Delay(340);
+                    if (previous?.Slim != true || viewer.ScrollableWidth > 1) throw new Exception("Narrow details layout failed");
+                    await Capture("detail-slim", layout);
                 }
-                finally { dialog.Hide(); }
+                if (captureId == "detail-1")
+                {
+                    double height = layout.ActualHeight;
+                    showTab!(1, true);
+                    await Task.Delay(230);
+                    await Capture("detail-history", layout);
+                    if (tabs.Length > 2)
+                    {
+                        showTab(2, true);
+                        if (liveSample is { } running) await running;
+                        await Task.Delay(230);
+                        if (live.Children.Count < 2) throw new Exception("Current processes did not load");
+                        await Capture("detail-running", layout);
+                    }
+                    if (previous?.Short == false && Math.Abs(layout.ActualHeight - height) > 1)
+                        throw new Exception("Details changed height");
+                    showTab(0, false);
+                }
             }
-            await pending;
+            finally { dialog.Hide(); }
         }
-        finally
-        {
-            root.SizeChanged -= Resized;
-            openDialog = null;
-            if (!closed)
-            {
-                // Release event-bound controls when the popup leaves the tree.
-                showTab = null;
-                Array.Clear(buttons);
-                live.Children.Clear();
-                summary.Child = null;
-                viewer.Content = null;
-                layout.Children.Clear();
-                dialog.Content = null;
-            }
-        }
+        await pending;
     }
 }

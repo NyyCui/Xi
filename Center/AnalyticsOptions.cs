@@ -66,8 +66,7 @@ public partial class App
             var ids = inputs.Select(c => c.SelectedIndex).ToArray();
             if (ids.Distinct().Count() < 4) { message.Text = "有指标重复，请重新选择。"; return; }
             if (!AnalyticsPreferences.SetCards(ini, ids)) { message.Text = "保存失败，请检查目录写入权限。"; return; }
-            openDialog?.Hide();
-            ClearViews(); Draw();
+            DismissDialogThen(() => { ClearViews(); Draw(); });
         }, true);
         list.Children.Add(Pair(reset, save));
         Info("自定义总览", list, "\uECA5");
@@ -104,8 +103,7 @@ public partial class App
                 return;
             }
             if (!AnalyticsPreferences.SetCategory(ini, app, category)) { message.Text = "保存失败，请检查目录写入权限。"; return; }
-            openDialog?.Hide();
-            ClearViews(); Draw();
+            DismissDialogThen(() => { ClearViews(); Draw(); });
         }
         body.Children.Add(Pair(Btn("恢复自动分类", () => Apply(null)),
             Btn("保存", () => Apply(new AppCategory(name.Text.Trim(), purpose.SelectedIndex)), true)));

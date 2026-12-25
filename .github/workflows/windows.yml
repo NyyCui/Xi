@@ -24,6 +24,7 @@ jobs:
           ./tests/analytics.ps1
           ./tests/heatmap.ps1
           ./tests/sensors.ps1
+          ./tests/replay_core.ps1
       - name: Build and verify portable archive
         shell: pwsh
         run: |
@@ -71,7 +72,9 @@ jobs:
 
           下载 **Xi-win-x64.zip**，完整解压，进入 Xi 文件夹双击 **Xi.exe**。保留同级 runtime 目录。支持 Windows 10 2004（19041）及以上 x64 系统。可用 SHA256SUMS.txt 校验下载文件。
 
-          - 统计按键次数、每分钟峰值、鼠标点击与位移，按键热力图可单独开启。
+          - 在「资源监控」开启性能回溯，点击日曲线上的小时，展开分钟快照，查看当时的 CPU 和内存排行。
+          - 支持按峰值排序、切换采样时间、合并同一软件及展开进程。回溯默认关闭，高负载时增加记录频率。
+          - 优化详情弹窗关闭和焦点恢复，减少页面闪烁和滚动跳动。
           - 按软件合并前台时长，展开查看进程，回顾 52 周活动并导出每日 CSV。
           - 任务栏三种样式、桌面贴边细条、CPU 和内存均值与峰值曲线。硬件温度依设备而定。
 

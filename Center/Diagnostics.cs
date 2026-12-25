@@ -131,8 +131,9 @@ public partial class App
                 OpenSnapshot(a[0], a[1]);
             }));
         }
-        if (list.Count == 0) stack.Children.Add(Empty("尚无快照。设置中可开启每 5 分钟采样或内存提醒。"));
-        Add(Panel("资源回溯", stack));
+        if (list.Count > 0)
+            Add(new Expander { Header = "工作集快照 · 累计 CPU 时间与读写", Content = stack,
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch });
     }
     void Links()
     {

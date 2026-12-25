@@ -18,7 +18,7 @@ public partial class App
             return value==null || value is DBNull ? 0 : Convert.ToInt64(value);
         }
         var names=new (string Table,string Label)[]{
-            ("usage","前台与键鼠"),("metrics","资源采样"),("process_image","进程信息"),("snapshot","进程快照"),
+            ("usage","前台与键鼠"),("metrics","资源采样"),("process_image","进程信息"),("snapshot","工作集快照"),("replay","性能回溯"),
             ("link","网络连接"),("thermal","硬件温度"),("events","事件记录"),("keys","键位统计"),
             ("xi_hour","小时汇总"),("xi_day","每日汇总")};
         var sizes=new Dictionary<string,long>();
