@@ -62,8 +62,8 @@ public partial class App
         var totals = kinds.Select(k => apps.Where(a => a.Category.Kind == k).Sum(a => a.Ms)).ToArray();
         void Show(int i) => Breakdown(labels[i] + " · 应用明细", apps.Where(a => a.Category.Kind == kinds[i]), a => a.Ms);
         var caption = Pair(Text("时间分配", 16, true), Flat(Text("调整归属  ›", 13, true, Accent), () => Go(3), "展开应用后选择修改分类"));
-        return Panel("", caption, RatioStrip(labels, totals, [colors[0], colors[1], Dark ? "8B9BB0" : "8FA6C3"], PreciseTime, Show),
-            HeatmapNote("办公、开发、设计和学习默认计入工作。浏览和沟通等默认计入其他，可在应用排行中修改。", Sub));
+        ToolTipService.SetToolTip(caption.Children[0],"办公、开发、设计和学习默认计入工作。");
+        return Panel("", caption, RatioStrip(labels, totals, [colors[0], colors[1], Dark ? "8B9BB0" : "8FA6C3"], PreciseTime, Show));
     }
 
     UIElement ActivityHours()
@@ -100,7 +100,7 @@ public partial class App
         track.ColumnSpacing = 4;
         var hint = period == 0 ? "按本地时间统计" : "按本地小时汇总本期各天";
         return Panel("24 小时活动", track,
-            HeatmapNote($"{hint}，点击查看应用。最活跃时段为 {peakAt:00}:00 – {peakAt + 1:00}:00，累计 {PreciseTime(peak)}。", Sub));
+            HeatmapNote($"{hint}  ·  最活跃 {peakAt:00}:00 – {peakAt + 1:00}:00  ·  {PreciseTime(peak)}", Sub));
     }
 
     // Hourly input and foreground charts share the same day ledger. Aggregate

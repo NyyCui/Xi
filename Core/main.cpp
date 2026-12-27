@@ -40,7 +40,7 @@ void save(const wchar_t *k, int n)
 struct Config
 {
     int interval, mode, theme, idle, rest, limit, threshold;
-    int taskStyle = 1, taskItems = 15, taskOrder = 123456, corners = 12, opacity = 96;
+    int taskTemperature = 0, taskStyle = 1, taskItems = 15, taskOrder = 123456, corners = 12, opacity = 96;
     int taskBackground = 0, taskOpacity = 92;
     bool taskSeparators = false;
     bool taskbar = false, taskHide = true;
@@ -770,6 +770,7 @@ void configure()
     cfg.taskBackground = clamp(opt(L"TaskBackground"), 0, 2);
     cfg.taskOpacity = clamp(opt(L"TaskOpacity", 92), 40, 100);
     cfg.taskSeparators = opt(L"TaskSeparators") != 0;
+    cfg.taskTemperature = clamp(opt(L"TaskTemperature"), 0, 2);
     cfg.taskStyle = clamp(opt(L"TaskStyle", 1), 0, 2);
     cfg.taskItems = opt(L"TaskItems", 15) & 63;
     if (!cfg.taskItems)
@@ -780,7 +781,7 @@ void configure()
     cfg.corners = opt(L"Corners", 12);
     if (cfg.corners != 0 && cfg.corners != 8 && cfg.corners != 12 && cfg.corners != 18)
         cfg.corners = 12;
-    sensors::configure(cfg.taskbar ? cfg.taskItems & 12 : 0);
+    sensors::configure(cfg.taskbar ? cfg.taskItems & 12 : 0, cfg.taskTemperature);
     applyDisplayMode(cfg.mode);
     static int inputMask = -1;
     int mask = paused ? 0 : (cfg.mouse ? 1 : 0) | (cfg.keys ? 2 : 0);
@@ -1031,6 +1032,7 @@ void tick()
         readToday();
     if (inactive())
     {
+        sensors::tick(); // release any idle temperature worker
         if (cfg.taskbar)
             Taskbar::update();
         return;
@@ -1465,6 +1467,8 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 #include "traffic_sample.h"
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int)
 {
+    if (!wcscmp(args, L"--sensor-stream"))
+        return sensors::stream();
     if (!wcscmp(args, L"--sensor-query"))
         return sensors::query();
     if (!wcscmp(args, L"--sensor-live"))

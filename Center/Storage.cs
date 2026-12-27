@@ -53,7 +53,7 @@ public partial class App
         select.IsEnabled = !test;
         var path=new Border { Child=Pair(line,select),CornerRadius=new CornerRadius(8),
             Background=Brush(Dark?"202B3A":"F4F7FC"),Padding=new Thickness(14,10,14,10) };
-        return Panel("数据与存储",path, HeatmapNote("更改位置时会一并迁移统计库、设置和目录扫描记录。",Sub));
+        return Panel("",SettingTitle("\uE8B7","数据与存储"),path, HeatmapNote("更改位置会自动迁移数据和设置。",Sub));
     }
 
     async void PickStorage()

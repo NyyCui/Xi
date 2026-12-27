@@ -1,4 +1,4 @@
-param([switch]$Probe)
+param([switch]$Probe,[switch]$Amd)
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
 $work = Join-Path $project 'obj/sensor-work'
@@ -13,9 +13,15 @@ if ($LASTEXITCODE) {throw 'Sensor test build failed'}
 if ($LASTEXITCODE) {throw 'Sensor checks failed'}
 if ($Probe) {
     $report = @(& $exe --sensor-query)
-    if ($LASTEXITCODE -or !$report -or $report[0] -notmatch '^XI2( -?\d+){14}$') {throw 'Sensor query failed'}
+    if ($LASTEXITCODE -or !$report -or $report[0] -notmatch '^XI3( -?\d+){16}$') {throw 'Sensor query failed'}
     $report
     $live = @(& $exe --sensor-live)
-    if ($LASTEXITCODE -or $live.Count -ne 1 -or $live[0] -notmatch '^XI2( -?\d+){13} 0$') {throw 'Live sensor mode must skip storage queries'}
+    if ($LASTEXITCODE -or $live.Count -ne 1 -or $live[0] -notmatch '^XI3( -?\d+){13} 0 [01] [01]$') {throw 'Live sensor mode must skip storage queries'}
     $live
+}
+& $exe --test-timeout
+if ($LASTEXITCODE) {throw 'Isolated timeout handling failed'}
+if ($Amd) {
+    & $exe --test-adl
+    if ($LASTEXITCODE) {throw 'CPU temperature from the installed AMD driver unavailable'}
 }

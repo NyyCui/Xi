@@ -67,7 +67,17 @@ The thin strip shows CPU in blue and memory in purple. Hover to expand it, then 
 
 ![Taskbar layouts](docs/images/taskbar.png)
 
-The dashboard also covers network traffic by app, disk space, battery wear, system events and temperatures on supported hardware.
+Under **Settings → Monitoring & data**, select **Check temperature**. If enhanced readings are available, you can turn them on after the check. Expand **Advanced** to choose the source. All three taskbar layouts let you show either temperature or both.
+
+## When a program stops responding
+
+Check the last 60 seconds in **Live monitoring**. Pause the graphs and sort apps by CPU, memory, reads or writes.
+
+![Live graphs and top apps](docs/images/live.png)
+
+In **System diagnostics**, pick an app to see when it crashed or stopped responding. Open [an event](docs/images/health-detail.png) to check for performance snapshots within five minutes of it. Switch to the full timeline to see Windows updates, restarts, sleep and wake events.
+
+![App incidents and system events](docs/images/health.png)
 
 ## Local data and updates
 

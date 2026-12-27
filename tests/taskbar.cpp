@@ -87,12 +87,47 @@ static void layouts()
     check(!arrange(g,1).cells[4].alignedTemp, "labels retained for custom order");
     cfg.taskOrder = 123456;
     setOrder(15);
-    visible = b;
+    setOrder(8);
     sensors::latest.cpuTemp = -1;
     sensors::latest.gpuTemp = 58;
-    check(reading(3, colors()).value == L"—" && reading(3, colors()).secondary == L"58°C", "separate temperatures");
-    visible.style = 0;
-    check(reading(3, colors()).value == L"58°", "single temperature fallback");
+    auto verifyTemperatures = [&](Gap gap) {
+        for (int mode : {0, 1, 2})
+        {
+            cfg.taskTemperature = mode;
+            for (int style : {0, 1, 2})
+            {
+                visible = arrange(gap, style);
+                check(visible.count == (mode ? 1 : 2), "temperature selection");
+                for (int i = 0; i < visible.count; ++i)
+                {
+                    const auto &slot = visible.cells[i];
+                    bool gpu = mode ? mode == 2 : i == 1;
+                    auto row = reading(3, colors(), slot.part);
+                    check(row.caption == (gpu ? L"GPU" : L"CPU"), "correct sensor label");
+                    check(row.value == (gpu ? L"58°" : L"—"), "no GPU fallback as CPU");
+                    check(slot.x + slot.w <= visible.width && slot.y + slot.h <= visible.height,
+                          "temperature slot bounds");
+                }
+                auto detail = reading(3, colors()).detail;
+                check((detail.find(L"CPU —") != W::npos) == (mode != 2) &&
+                      (detail.find(L"GPU 58°C") != W::npos) == (mode != 1), "hover follows selection");
+            }
+        }
+    };
+    verifyTemperatures(g);
+    g.last = 78;
+    verifyTemperatures(g);
+    g.bar.bottom = 28;
+    verifyTemperatures(g);
+    g.vertical = true;
+    g.bar = {0, 0, 60, 1080};
+    verifyTemperatures(g);
+    g.last = 500;
+    verifyTemperatures(g);
+    sensors::latest.cpuTemp = 92;
+    sensors::latest.gpuTemp = -1;
+    check(reading(3, colors()).value == L"—", "no CPU fallback as GPU");
+    cfg.taskTemperature = 0;
     visible = {};
     check(!pending && !strip && !fly && !railPixels.dc && !cardPixels.dc, "idle resources");
 }

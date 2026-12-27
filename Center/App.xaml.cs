@@ -35,7 +35,7 @@ public partial class App : Application
     long From => new DateTimeOffset(start).ToUnixTimeSeconds();
     long To => new DateTimeOffset(end).ToUnixTimeSeconds();
     string filter => $" t>={From} AND t<{To} ";
-    string[] pages = { "总览", "资源监控", "键鼠统计", "应用使用", "时间分析", "网络流量", "磁盘空间", "电池与电源", "系统健康", "数据回顾", "我的纪录", "设置" };
+    string[] pages = { "总览", "资源监控", "键鼠统计", "应用使用", "时间分析", "网络流量", "磁盘空间", "电池与电源", "系统诊断", "数据回顾", "我的纪录", "设置" };
     string[] icons = { "\uE80F", "\uE9D9", "\uE765", "\uE8A9", "\uE823", "\uE839", "\uEDA2", "\uE83F", "\uEB51", "\uE81C", "\uE735", "\uE713" };
     static readonly string[] colors = { "4186FA", "976FEF", "1CBDAE", "FAAA61", "EB78A7", "638DAE" };
     bool Dark => root.ActualTheme == ElementTheme.Dark;

@@ -9,7 +9,6 @@ public partial class App
     {
         if (closed || moving || openDialog!=null || (!preview && Opt("WelcomeDone")!=0)) return;
         var body=Col(14);
-        body.Children.Add(HeatmapNote("选择平时查看电脑状态的方式。以后可以在设置里单独开关桌面组件和任务栏监控。",Sub));
         var modes=new RadioButtons { Header="显示方式", MaxColumns=1 };
         int mode=Math.Clamp(Opt("Mode"),0,3);
         bool task=Opt("Taskbar")!=0;
@@ -19,7 +18,7 @@ public partial class App
         foreach (var label in labels) modes.Items.Add(label);
         modes.SelectedIndex=initial;
         body.Children.Add(modes);
-        var note=HeatmapNote("汐在本机统计资源、前台应用、键盘次数和鼠标活动，不保存输入文字和窗口标题。关闭统计中心后会继续运行，可在托盘暂停或退出。",Sub);
+        var note=HeatmapNote("汐在本机统计资源、应用和键鼠活动。关闭窗口后仍在运行，可从托盘暂停或退出。",Sub);
         body.Children.Add(new Border { Child=note,Padding=new Thickness(13),CornerRadius=new CornerRadius(9),
             Background=Brush(Dark?"202936":"EFF5FD") });
         var startButton=new Button { Content="开始使用",Style=(Style)Resources["AccentButtonStyle"],MinWidth=108 };

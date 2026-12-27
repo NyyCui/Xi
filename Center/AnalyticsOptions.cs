@@ -92,7 +92,7 @@ public partial class App
             return (UIElement)b;
         }).ToArray(), tiny ? 2 : 3, true));
         body.Children.Add(purpose);
-        body.Children.Add(HeatmapNote("对该软件的所有进程和历史统计生效。名称用于软件分类，归属用于工作和娱乐占比。", Sub));
+        body.Children.Add(HeatmapNote("更改会同步到该应用的历史记录。", Sub));
         var message = HeatmapNote("", Dark ? "FFA8A8" : "BA2536");
         body.Children.Add(message);
         void Apply(AppCategory? category)

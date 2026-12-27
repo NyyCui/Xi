@@ -91,6 +91,8 @@ public partial class App
     void ReleaseCenter()
     {
         closed = true;
+        StopLiveDashboard();
+        readingHealth?.Cancel();
         version++;
         registration?.Unregister(null);
         monitorSignal?.Dispose();

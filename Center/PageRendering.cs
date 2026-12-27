@@ -106,6 +106,7 @@ public partial class App
         {
             shown=-1;
             NewPanel();
+            if(page==1) ResourceModes();
             if(page!=10) Dates();
             Add(Panel("暂时无法读取统计",HeatmapNote("请检查存储位置或稍后重试。",Sub),Btn("重试",Refresh)));
         }
@@ -113,6 +114,8 @@ public partial class App
 
     void RenderPage()
     {
+        StopLiveDashboard();
+        readingHealth?.Cancel();
         reducedMotion=Opt("Low")!=0;
         ReadAppearance();
         var style=(tiny,narrow,shortWindow,dense,Dark,Accent);
@@ -125,7 +128,8 @@ public partial class App
         end=period switch { 1=>start.AddDays(7),2=>start.AddMonths(1),3=>start.AddYears(1),_=>start.AddDays(1) };
         if(page==10){start=new DateTime(1971,1,1); end=DateTime.Today.AddDays(1);}
         bool same=page==shown && shownDate==(period,From);
-        bool staticPage=page is 8 or 11;
+        bool isLive=page==1 && liveResources;
+        bool staticPage=page is 8 or 11 || isLive;
         if(staticPage) { CancelRead();flushPending=false; }
         if(!staticPage && !EnsureData())
         {
@@ -136,6 +140,7 @@ public partial class App
                 asyncSection=null;
                 NewPanel();
                 shown=-1;
+                if(page==1) ResourceModes();
                 if(page!=10) Dates();
                 Add(Skeleton());
                 scroll.ChangeView(null,0,null,true);
@@ -144,7 +149,7 @@ public partial class App
             {
                 // Keep the previous chart visible, but never let an old hit target
                 // drill into the newly requested date range.
-                for(int i=tiny?2:1;i<content.Children.Count;i++) content.Children[i].IsHitTestVisible=false;
+                for(int i=(tiny?2:1)+(page==1?1:0);i<content.Children.Count;i++) content.Children[i].IsHitTestVisible=false;
             }
             StartLoading();
             return;
@@ -153,11 +158,11 @@ public partial class App
         RememberView();
         StopLoading();
         version++;
-        int first=tiny?2:1;
+        int first=(tiny?2:1)+(page==1?1:0);
         double offset=shown==page?scroll.VerticalOffset:0;
         bool refresh=same && renewing && !switching;
-        keepDates=refresh && page<10 && content.Children.Count>=first;
-        if(!keepDates || page is not (1 or 8)) asyncSection=null;
+        keepDates=refresh && !isLive && page<10 && content.Children.Count>=first;
+        if(!keepDates || page!=8) asyncSection=null;
         if(keepDates)
         {
             while(content.Children.Count>first) content.Children.RemoveAt(content.Children.Count-1);
@@ -169,7 +174,8 @@ public partial class App
         if(page==11) Settings();
         else
         {
-            if(page!=10 && !keepDates) Dates();
+            if(page==1 && !keepDates) ResourceModes();
+            if(page!=10 && !keepDates && !isLive) Dates();
             if (page is 0 or 9) (downloaded,uploaded,written)=(ledger.Received,ledger.Sent,ledger.Written);
             switch(page)
             {

@@ -16,7 +16,14 @@ struct { bool low = false; } cfg;
 struct { int ac = 1; } perf;
 bool testing = true;
 bool inactive() { return false; }
-int opt(const wchar_t *, int fallback = 0) { return fallback; }
+bool enhanced = false;
+int source = 0;
+int opt(const wchar_t *key, int fallback = 0)
+{
+    if (!wcscmp(key, L"EnhancedTemp")) return enhanced;
+    if (!wcscmp(key, L"TempSource")) return source;
+    return fallback;
+}
 int warnings = 0, events = 0;
 void event(const wchar_t *) { ++events; }
 void notify(const wchar_t *) { ++warnings; }
@@ -28,6 +35,81 @@ int main(int argc, char **argv)
     using namespace sensors;
     if (argc == 2 && !strcmp(argv[1], "--sensor-query")) return query();
     if (argc == 2 && !strcmp(argv[1], "--sensor-live")) return query(false);
+    if (argc == 2 && !strcmp(argv[1], "--sensor-stream"))
+    {
+        if (GetEnvironmentVariableW(L"XI_FIXTURE_TIMEOUT", nullptr, 0)) { Sleep(10000); return 1; }
+        return stream();
+    }
+    enhanced = true;
+    configure(8, 2);
+    CHECK(cpuMode == 0); // GPU-only
+    configure(8, 1);
+    CHECK(cpuMode == 1);
+    source = 1;
+    configure(8);
+    CHECK(cpuMode == 0); // HWiNFO-only
+    source = 2;
+    configure(8);
+    CHECK(cpuMode == 2);
+    enhanced = false;
+    configure(8);
+    CHECK(cpuMode == 0);
+    if (argc == 2 && !strcmp(argv[1], "--test-timeout"))
+    {
+        CHECK(SetEnvironmentVariableW(L"XI_FIXTURE_TIMEOUT", L"1"));
+        CHECK(xiTemp::worker.read().status == xiTemp::Timeout);
+        auto after = GetTickCount64();
+        CHECK(xiTemp::worker.read().status == xiTemp::Timeout);
+        CHECK(GetTickCount64() - after < 500);
+        xiTemp::worker.stop();
+        puts("PASS driver timeout, isolated termination and cooldown");
+        return 0;
+    }
+    xiTemp::Log log{};
+    log.sensors[28] = {1, 49};
+    log.sensors[29] = {1, 50};
+    CHECK(xiTemp::decode(log).status == xiTemp::Unsupported);
+    log.sensors[32] = {1, 0};
+    CHECK(xiTemp::decode(log).cpu < 0);
+    log.sensors[32] = {1, 255};
+    CHECK(xiTemp::decode(log).cpu < 0);
+    log.sensors[32] = {1, 72};
+    CHECK(xiTemp::decode(log).cpu == 72);
+    Sample sharedCpu;
+    sharedCpu.cpuTemp = 54;
+    resolveCpu(sharedCpu, 1);
+    CHECK(sharedCpu.cpuSource == 1 && sharedCpu.cpuTemp == 54);
+    if (argc == 2 && !strcmp(argv[1], "--test-adl"))
+    {
+        for (int i = 0; i < 5; ++i)
+        {
+            Sample v;
+            resolveCpu(v, 2);
+            printf("AMD CPU %d C, source %d status %d\n", v.cpuTemp, v.cpuSource, v.sensorStatus);
+            CHECK(v.cpuSource == 2 && v.cpuTemp > 0);
+            Sleep(500);
+        }
+        benchmark = true;
+        enhanced = true;
+        configure(8, 1);
+        historyEnabled = true;
+        tick();
+        for (int i = 0; i < 120 && InterlockedCompareExchange(&job.state, 0, 0) == 1; ++i) Sleep(50);
+        tick();
+        CHECK(latest.cpuSource == 2 && latest.cpuTemp > 0 && latest.cpuTemp == pending.cpu);
+        sqlite3 *memory = nullptr;
+        CHECK(!sqlite3_open(":memory:", &memory) && schema(memory) && write(memory));
+        sqlite3_stmt *check = nullptr;
+        CHECK(!sqlite3_prepare_v2(memory, "SELECT cpu FROM thermal", -1, &check, nullptr));
+        CHECK(sqlite3_step(check) == SQLITE_ROW && sqlite3_column_int(check, 0) == latest.cpuTemp);
+        sqlite3_finalize(check);
+        sqlite3_close(memory);
+        configure(0);
+        tick();
+        CHECK(latest.cpuTemp < 0 && job.state == 0);
+        puts("PASS taskbar sensor, historical CPU peak and stop");
+        return 0;
+    }
     configure(0); tick();
     CHECK(job.state == 0 && !historyEnabled && !alertEnabled);
     configure(12); tick();

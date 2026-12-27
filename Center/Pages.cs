@@ -568,10 +568,10 @@ public partial class App
         var list = Col();
         var populated = rows.Where(r => r.Value.Value > 0 || r.Value.Keys > 0 || r.Value.Clicks > 0).Select(r => r.Key).ToArray();
         var streaks = PeriodTotals.Streaks(populated, DateTime.Today);
-        Add(Panel("使用足迹",
-            Columns([Kv("当前连续", $"{streaks.Current:N0} 天"), Kv("最长连续", $"{streaks.Longest:N0} 天"),
-                Kv("活跃天数", $"{populated.Length:N0} 天")], 3),
-            HeatmapNote("有前台使用、按键或点击的日期算作活跃日。今天尚无记录时，连续天数计算至昨天。", Sub)));
+        var days = Columns([Kv("当前连续", $"{streaks.Current:N0} 天"), Kv("最长连续", $"{streaks.Longest:N0} 天"),
+            Kv("活跃天数", $"{populated.Length:N0} 天")], 3);
+        ToolTipService.SetToolTip(days,"有前台使用或键鼠活动即为活跃日。今天暂无记录时，连续天数算到昨天。");
+        Add(Panel("使用足迹", days));
         list.Children.Add(Kv("记录天数", rows.Count.ToString()));
         void Record(string title, Func<DailyBucket, long> metric, bool time = false)
         {

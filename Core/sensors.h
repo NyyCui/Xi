@@ -1,6 +1,6 @@
 #pragma once
 // Included by the native monitor and the standalone hardware test.
-// All driver queries run either on one pool work item or in a one-shot child.
+// All driver queries run either on one pool work item or in a demand-driven child.
 // Only the monitor thread touches configuration, SQLite and notifications.
 #include <winioctl.h>
 #include <nvme.h>
@@ -9,6 +9,7 @@
 #include <d3dkmthk.h>
 #include <cstring>
 #include <cstdint>
+#include "temperature.h"
 
 namespace sensors
 {
@@ -22,6 +23,7 @@ struct Sample
     int gpuLoad = -1, gpuTemp = -1, gpuWatts = -1, fan = -1;
     int vramMB = -1, capacityMB = -1, sharedMB = -1, diskTemp = -1;
     int gpuPowerTenths = -1, cpuFan = -1;
+    int cpuSource = 0, sensorStatus = 0;
     Disk disks[16];
     int count = 0;
 };
@@ -335,7 +337,23 @@ struct Counters
     }
 };
 
-inline Sample collect(bool gpu, bool temperatures, bool disks, bool details)
+// Mode 0 is shared memory only, 1 auto with ADL fallback, 2 forced ADL.
+inline void resolveCpu(Sample &v, int mode, xiTemp::Adl *local = nullptr)
+{
+    if (v.cpuTemp >= 0 && mode != 2)
+    {
+        v.cpuSource = 1;
+        v.sensorStatus = xiTemp::Ready;
+        if (!local) xiTemp::worker.stop();
+        return;
+    }
+    if (!mode) return;
+    auto result = local ? local->read() : xiTemp::worker.read();
+    v.cpuTemp = result.cpu;
+    v.sensorStatus = result.status;
+    v.cpuSource = result.status == xiTemp::Ready ? 2 : 0;
+}
+inline Sample collect(bool gpu, bool temperatures, bool disks, bool details, int mode = 0, xiTemp::Adl *local = nullptr)
 {
     Sample v;
     LUID id{};
@@ -343,7 +361,11 @@ inline Sample collect(bool gpu, bool temperatures, bool disks, bool details)
     Counters c;
     bool measure = (gpu || details) && c.start(gpu && primary, details);
     ULONGLONG start = GetTickCount64();
-    if (temperatures || details) shared(v);
+    if (temperatures || details)
+    {
+        shared(v);
+        resolveCpu(v, mode, local);
+    }
     if (disks) storage(v);
     if (measure)
     {
@@ -356,15 +378,15 @@ inline Sample collect(bool gpu, bool temperatures, bool disks, bool details)
 
 // Small versioned, numeric-only reply. This path runs before the single-instance
 // lock, storage setup, input handling or the normal UI.
-inline int query(bool includeDisks = true)
+inline int query(bool includeDisks = true, int mode = 0, xiTemp::Adl *local = nullptr)
 {
     auto output = GetStdHandle(STD_OUTPUT_HANDLE);
     if (!output || output == INVALID_HANDLE_VALUE) return 1;
-    auto v = collect(true, true, includeDisks, true);
+    auto v = collect(true, true, includeDisks, true, mode, local);
     char buf[2048];
-    int length = sprintf_s(buf, "XI2 %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+    int length = sprintf_s(buf, "XI3 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
         v.cpuLoad, v.cpuMHz, v.cpuTemp, v.cpuWatts, v.gpuLoad, v.gpuTemp, v.gpuWatts, v.fan,
-        v.vramMB, v.capacityMB, v.sharedMB, v.gpuPowerTenths, v.cpuFan, v.count);
+        v.vramMB, v.capacityMB, v.sharedMB, v.gpuPowerTenths, v.cpuFan, v.count, v.cpuSource, v.sensorStatus);
     for (int i = 0; i < v.count; ++i)
     {
         auto &d = v.disks[i];
@@ -373,6 +395,31 @@ inline int query(bool includeDisks = true)
     }
     DWORD n = 0;
     return WriteFile(output, buf, DWORD(length), &n, nullptr) && n == DWORD(length) ? 0 : 2;
+}
+
+// Each byte requests one measurement. No timer or background samples.
+inline int stream()
+{
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (GetFileType(in) != FILE_TYPE_PIPE || GetFileType(out) != FILE_TYPE_PIPE) return 1;
+    xiTemp::Adl adl;
+    char cmd;
+    DWORD n;
+    while (ReadFile(in, &cmd, 1, &n, nullptr) && n == 1)
+    {
+        if (cmd == 'T')
+        {
+            auto result = adl.read();
+            if (!WriteFile(out, &result, sizeof(result), &n, nullptr) || n != sizeof(result)) return 2;
+        }
+        else if (cmd >= '0' && cmd <= '5')
+        {
+            if (query(cmd >= '3', (cmd - '0') % 3, &adl)) return 2;
+        }
+        else return 3;
+    }
+    return 0;
 }
 
 struct Peak
@@ -389,7 +436,7 @@ struct Peak
 };
 inline Peak pending;
 inline bool historyEnabled = false, alertEnabled = false, benchmark = false;
-inline int limit = 85, flags = 0;
+inline int limit = 85, flags = 0, cpuMode = 0;
 inline ULONGLONG nextSample = 0, nextDisk = 0, lastResult = 0, lastAlert = 0;
 inline unsigned generation = 0;
 inline bool schema(sqlite3 *connection)
@@ -418,13 +465,21 @@ inline bool write(sqlite3 *connection)
 }
 inline void committed() { pending = {}; }
 
-inline void configure(int taskbar)
+inline void configure(int taskbar, int taskTemperature = 0)
 {
     int requested = taskbar & 12;
     bool enabled = !testing && opt(L"SensorHistory") != 0;
     bool alert = !testing && opt(L"ThermalAlert") != 0;
     int threshold = clamp(opt(L"ThermalLimit", 85), 55, 105);
-    if (flags == requested && enabled == historyEnabled && alert == alertEnabled && limit == threshold) return;
+    int source = opt(L"TempSource");
+    bool wantCpu = enabled || alert || ((requested & 8) && taskTemperature != 2);
+    int mode = wantCpu && opt(L"EnhancedTemp") && source != 1 ? (source == 2 ? 2 : 1) : 0;
+    if (mode == cpuMode && flags == requested && enabled == historyEnabled && alert == alertEnabled && limit == threshold) return;
+    if (mode != cpuMode)
+    {
+        latest.cpuTemp = -1;
+        cpuMode = mode;
+    }
     flags = requested;
     if (!enabled) pending = {};
     if (!alert || limit != threshold) lastAlert = 0;
@@ -455,6 +510,7 @@ struct Job
 {
     LONG state = 0;
     bool gpu = false, temperature = false, disks = false;
+    int mode = 0;
     unsigned version = 0;
     ULONGLONG started = 0;
     time_t stamp = 0;
@@ -463,14 +519,20 @@ struct Job
 inline Job job;
 inline void CALLBACK run(PTP_CALLBACK_INSTANCE, void *)
 {
-    try { job.value = collect(job.gpu, job.temperature, job.disks, false); }
+    try { job.value = collect(job.gpu, job.temperature, job.disks, false, job.mode); }
     catch (...) { job.value = {}; }
     job.stamp = time(nullptr);
     InterlockedExchange(&job.state, 2);
 }
 inline void tick()
 {
-    if ((testing && !benchmark) || inactive() || !(flags || historyEnabled || alertEnabled)) return;
+    bool idle = (testing && !benchmark) || inactive() || !(flags || historyEnabled || alertEnabled);
+    if ((idle || !cpuMode) && InterlockedCompareExchange(&job.state, 0, 0) != 1) xiTemp::worker.stop();
+    if (idle)
+    {
+        if (InterlockedCompareExchange(&job.state, 0, 2) == 2) nextSample = 0;
+        return;
+    }
     ULONGLONG now = GetTickCount64();
     if (lastResult && now - lastResult > 120000) latest = {};
     LONG state = InterlockedCompareExchange(&job.state, 0, 2);
@@ -484,6 +546,7 @@ inline void tick()
     }
     if (now < nextSample) return;
     bool slow = cfg.low || perf.ac == 0;
+    job.mode = cpuMode;
     job.gpu = (flags & 4) != 0;
     job.temperature = (flags & 8) || historyEnabled || alertEnabled;
     job.disks = (historyEnabled || alertEnabled) && now >= nextDisk;

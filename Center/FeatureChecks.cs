@@ -166,10 +166,38 @@ public partial class App
         await Welcome(true);
         Go(11);
         await Task.Delay(350);
-        var card = content.Children[1];
+        async Task Section(string section)
+        {
+            await Press(Elements<Button>(content.Children[0]).Single(b => b.Content as string == section));
+            scroll.UpdateLayout();
+        }
+        Check(settingsSection == 0 && !Elements<Button>(content.Children[0]).Any(b => b.Content as string == "全部"),"general first");
+        Check(!Elements<ToggleSwitch>(content).Any(s => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(s) == "显示任务栏监控"),"lazy settings");
+        await Capture("general");
+        var reminders = content.Children.OfType<Expander>().Single();
+        reminders.IsExpanded = true;
+        await Task.Delay(320);
+        var rest = Elements<ToggleSwitch>(reminders).Single(s =>
+            Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(s) == "连续使用提醒");
+        bool originalRest = rest.IsOn;
+        rest.IsOn = true;
+        await Task.Delay(80);
+        var interval = Elements<ComboBox>(reminders).Single(c =>
+            Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(c) == "休息间隔");
+        Check(interval.ActualWidth > 0,"dependent option opens with reminder");
+        rest.IsOn = false;
+        Check(((FrameworkElement)((FrameworkElement)interval.Parent).Parent).Visibility == Visibility.Collapsed,"dependent option hidden");
+        rest.IsOn = originalRest;
+        reminders.IsExpanded = false;
+        await Section("显示");
+        var card = content.Children.First(c=> c.Visibility == Visibility.Visible && Elements<ToggleSwitch>(c).Any(b =>
+            Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "显示任务栏监控"));
         var toggle = Elements<ToggleSwitch>(card).First();
         Check(!toggle.IsOn && Opt("TaskStyle",1) == 1 && Opt("TaskItems",15) == 15,"off by default with B ready");
+        Check(!Elements<Expander>(card).Any(),"no taskbar details when disabled");
+        await Capture("display-off");
         toggle.IsOn = true;
+        await Task.Delay(200);
         Check(Opt("Taskbar") == 1 && Opt("TaskStyle",1) == 1, "first enable uses B");
         foreach (int i in new[] { 0,2,1 })
         {
@@ -178,27 +206,50 @@ public partial class App
             Check(Opt("TaskStyle",1) == i,"taskbar style " + i);
             await Capture("preview-" + i,card);
         }
-        var backdrop=Elements<ComboBox>(card).First();
+        var fold = Elements<Expander>(card).Single();
+        Check(!fold.IsExpanded && Elements<CheckBox>(card).Count(c=>c.Content as string!="显示分隔线")==6,"six configurable metrics");
+        fold.IsExpanded = true;
+        await Task.Delay(350);
+        var backdrop=Elements<ComboBox>(fold).First();
         foreach(int mode in new[]{1,2,0})
         {
             backdrop.SelectedIndex=mode;
             await Task.Delay(100);
             Check(Opt("TaskBackground")==mode,"taskbar background "+mode);
         }
-        var fold = Elements<Expander>(card).First();
-        fold.IsExpanded = true;
-        await Task.Delay(350);
-        Check(Elements<CheckBox>(fold).Count() == 6,"six configurable metrics");
         toggle.IsOn = false;
+        await Task.Delay(160);
+        Check(!Elements<Expander>(card).Any(),"taskbar details released");
         var search = Elements<TextBox>(content.Children[0]).First();
         search.Text = "导出";
         await Task.Delay(100);
         Check(content.Children.Count(c => c.Visibility == Visibility.Visible) == 2,"settings search");
+        search.Text = "温度来源";
+        await Task.Delay(350);
+        Check(Elements<ComboBox>(content).Any(x=> Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(x) == "CPU 温度来源" &&
+            x.ActualWidth > 0),"search opens temperature source");
+        search.Text = "刷新间隔";
+        await Task.Delay(330);
+        Check(content.Children.OfType<Expander>().Any(x=>x.IsExpanded && x.Header as string=="高级监控"),"search opens advanced");
         search.Text = "";
-        var dataTab=Elements<Button>(content.Children[0]).First(b=>b.Content as string=="数据");
-        await Press(dataTab);
-        var database=content.Children.First(c=>c.Visibility==Visibility.Visible &&
-            Elements<Button>(c).Any(b=>b.Content as string=="查看用量"));
+        await Section("监控与数据");
+        await Capture("collect");
+        if (Environment.GetCommandLineArgs().Contains("--amd-test"))
+        {
+            var checkTemp = Elements<Button>(content).Single(b => b.Content as string == "检测温度");
+            int saved = Opt("EnhancedTemp");
+            await Press(checkTemp);
+            for(int n=0;n<190 && !checkTemp.IsEnabled;n++) await Task.Delay(100);
+            var reading = Elements<TextBlock>(content).FirstOrDefault(t=>t.Text.EndsWith("°C") &&
+                int.TryParse(t.Text[..^2],out int degrees) && degrees > 0);
+            Check(checkTemp.IsEnabled && saved==Opt("EnhancedTemp") && reading!=null, "temperature detection via settings");
+            report.Add("PASS automatic temperature reading " + reading!.Text);
+        }
+        var databaseFold=content.Children.OfType<Expander>().Single(x=>x.Header as string=="数据库管理");
+        Check(!databaseFold.IsExpanded, "database closed by default");
+        databaseFold.IsExpanded = true;
+        await Task.Delay(350);
+        var database = (Border)databaseFold.Content;
         scroll.UpdateLayout();
         await Press(Elements<Button>(database).First(b=>b.Content as string=="查看用量"));
         if(databaseTask!=null)await databaseTask;
@@ -210,7 +261,7 @@ public partial class App
         await Task.Delay(400);
         Check(Elements<TextBlock>(database).Any(t=>t.Text=="前台与键鼠"),"database detail");
         await Capture("database-list",database);
-        await Press(Elements<Button>(content.Children[0]).First(b=>b.Content as string=="全部"));
+        await Section("关于");
         await CheckAbout();
         report.Add("PASS about, version order, release source and retry");
         Save("Density",1);
@@ -317,6 +368,25 @@ public partial class App
         }
         await CheckAppKeys();
         report.Add("PASS per-app heatmap, day bounds, duplicate PIDs, alias grouping and switches");
+        if (Environment.GetCommandLineArgs().Contains("--amd-test"))
+        {
+            var before = (Opt("TempSource"), Opt("EnhancedTemp"));
+            var trial = await ProbeHardware(true, false, true);
+            Check(trial.CpuSource == 2 && trial.SensorStatus == 1 && trial.CpuTemp is > 0 and <= 135,
+                "AMD ADL CPU temperature");
+            Check(before == (Opt("TempSource"), Opt("EnhancedTemp")), "AMD probe preserves preferences");
+            using var stream = new SensorSession();
+            var live = await stream.Read(false, 2);
+            var next = await stream.Read(false, 2);
+            Check(live.CpuSource == 2 && next.CpuSource == 2 && next.Time > live.Time, "reusable AMD worker");
+            report.Add($"PASS AMD ADL CPU {trial.CpuTemp}, {live.CpuTemp}, {next.CpuTemp} C, GPU {next.GpuTemp} C");
+        }
+        await CheckTemperatureUi();
+        report.Add("PASS temperature sources, opt-in and diagnostics");
+        await CheckLiveUi();
+        report.Add("PASS live resources and sampling lifecycle");
+        await CheckHealthUi();
+        report.Add("PASS system diagnostics and replay");
         File.WriteAllLines(System.IO.Path.Combine(dir,"features.txt"),report.Append("PASS"));
         win.Close();
     }

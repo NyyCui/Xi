@@ -33,7 +33,7 @@ public partial class App
             body.Width = Math.Clamp(root.ActualWidth - 110, 200, 284);
             body.Children.Add(Text(app.Product.Title, 16, true));
             body.Children.Add(minutes);
-            var notice = Text("合并此应用的已识别进程，按前台时长计。每天达到上限提醒一次，应用仍可继续使用。设为 0 关闭。", 12, false, Sub);
+            var notice = Text("每天按前台时长提醒一次，设为 0 关闭。", 12, false, Sub);
             notice.TextWrapping = TextWrapping.Wrap;
             body.Children.Add(notice);
             void Set(int value)
@@ -66,7 +66,7 @@ public partial class App
     {
         var range = new ComboBox { ItemsSource = new[] { "今天", "近 7 天", "近 30 天", "全部记录" }, SelectedIndex = 1, MinWidth = 120 };
         var button = new Button { Content = "导出 CSV", IsEnabled = !test && !exporting };
-        var note = Text("按本地日期汇总，空白表示无记录。不含应用路径、按键明细和进程 ID。", 12, false, Sub);
+        var note = Text("按天汇总，空白表示当天没有记录。", 12, false, Sub);
         note.TextWrapping = TextWrapping.Wrap;
         button.Click += async (_,_) =>
         {
@@ -91,19 +91,21 @@ public partial class App
                 if (!closed) Info(path == null ? "暂无可导出的记录" : "已导出每日汇总",
                     Text(path ?? "所选日期没有统计记录，请尝试扩大范围。"), "\uE896");
             }
-            catch (Exception) { if (!closed) Info("导出失败", Text("未能生成汇总文件，请检查目标文件夹的写入权限和可用空间。")); }
+            catch (Exception) { if (!closed) Info("导出失败", Text("请检查文件夹权限和可用空间。")); }
             finally
             {
                 exporting = false;
                 if (!closed)
                 {
                     button.IsEnabled = true;
-                    note.Text = "按本地日期汇总，空白表示无记录。不含应用路径、按键明细和进程 ID。";
+                    note.Text = "按天汇总，空白表示当天没有记录。";
                 }
             }
         };
         UIElement duration=tiny ? range : Row(Text("日期范围",13,false,Sub),range);
-        return Panel("数据导出",Pair(duration,button),note);
+        ToolTipService.SetToolTip(range,"选择每日统计的导出范围");
+        return tiny ? Panel("",SettingTitle("\uE896","数据导出"),Pair(duration,button),note)
+            : Panel("",Pair(SettingTitle("\uE896","数据导出"),Row(duration,button)),note);
     }
 
     static string? WriteSummary(string source, string dest, long from, long to)

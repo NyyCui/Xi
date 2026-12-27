@@ -5,7 +5,6 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Windows.Devices.Power;
 using Microsoft.Win32;
 using System.Net.NetworkInformation;
-using System.Diagnostics.Eventing.Reader;
 using System.Runtime.InteropServices;
 namespace Xi;
 
@@ -13,15 +12,41 @@ public partial class App
 {
     [StructLayout(LayoutKind.Sequential)] struct IO { public ulong rr, rw, other, read, write, rest; }
     [DllImport("kernel32")] static extern bool GetProcessIoCounters(nint process, out IO io);
+    bool liveResources;
+    void ResourceModes()
+    {
+        var modes = Segments(["历史趋势", "实时监控"], liveResources ? 1 : 0, i =>
+        {
+            liveResources = i == 1;
+            renewing = false;
+            switching = true;
+            Draw();
+            ScrollTo(0);
+        });
+        Add(Pair(modes, Flat(Row(Icon("\uE9CA", 14, Accent), Text("温度来源", 13, false, Accent)),
+            OpenTemperatureSettings, "检测 CPU 温度，选择传感器来源")));
+    }
     void ResourcesPage()
     {
+        if (liveResources)
+        {
+            var details = Col(12);
+            var expand = new Expander { Header = "系统与进程明细", Content = details,
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            expand.Expanding += (_, _) =>
+            {
+                if (details.Children.Count != 0) return;
+                details.Children.Add(SensorNote("正在读取当前进程…"));
+                ShowMachine(details, version);
+            };
+            Add(LiveDashboard(), SensorPanel(), expand, Btn("采样 GPU、各核心及磁盘响应", Gpu));
+            return;
+        }
         Add(Columns([LevelTile(0,false),LevelTile(0,true),LevelTile(1,false),LevelTile(1,true)],4),
             ReplayPanel(), LevelChart(0),LevelChart(1));
-        Add(SensorPanel());
-        Add(Btn("采样 GPU、各核心及磁盘响应", Gpu));
-        var host = AsyncSection();
-        if(host.Children.Count==0) host.Children.Add(Skeleton());
-        ShowMachine(host, version);
+        var history = Col(10);
+        Add(Panel("", history));
+        LoadThermalHistory(history, version);
         var peaks = Query($"SELECT t,kind FROM events WHERE {filter} AND kind LIKE '内存%' ORDER BY t DESC LIMIT 12");
         Add(Panel("内存提醒记录", peaks.Count == 0 ? [Empty("此时段无提醒记录")] : peaks.Select(x => Kv(Local(x[0]).ToString("g"), Name(x[1]))).ToArray()));
     }
@@ -90,57 +115,18 @@ public partial class App
         }
         finally { if (scanning == v) scanning = null; }
     }
-    async void Health()
-    {
-        int v = version; long lo = From, hi = To;
-        var load = Query($"SELECT t,kind FROM events WHERE {filter} AND kind LIKE '持续高负载%' ORDER BY t DESC LIMIT 24");
-        Add(Panel("持续高负载", load.Count == 0 ? [HeatmapNote($"此时段没有持续高负载记录。CPU 连续 3 分钟达到设置阈值（当前 {Opt("HighCpu",90)}%）时记录。",Sub)] :
-            load.Select(r => Kv(Local(r[0]).ToString("MM-dd  HH:mm"),Name(r[1]))).ToArray()));
-        var host=AsyncSection();
-        if(host.Children.Count==0) host.Children.Add(Skeleton());
-        var items = await Task.Run(() =>
-        {
-            var data = new List<(DateTime time, string name, string source)>();
-            foreach (string channel in new[] { "Application", "System" })
-            {
-                try
-                {
-                    var ids = channel == "System" ? "EventID=41 or EventID=6008 or EventID=6005 or EventID=6006 or EventID=19 or EventID=1001 or Level=2" : "EventID=1000 or EventID=1002";
-                    var rule = $"*[System[({ids}) and TimeCreated[@SystemTime>='{DateTimeOffset.FromUnixTimeSeconds(lo).UtcDateTime:O}' and @SystemTime<'{DateTimeOffset.FromUnixTimeSeconds(hi).UtcDateTime:O}']]]";
-                    using var reader = new EventLogReader(new EventLogQuery(channel, PathType.LogName, rule) { ReverseDirection = true });
-                    for (int i = 0; i < 250; i++)
-                    {
-                        using var e = reader.ReadEvent(); if (e == null) break; var s = e.ProviderName ?? "";
-                        string tag = e.Id switch
-                        {
-                            41 when s.Contains("Kernel-Power") => "异常重启",
-                            6008 => "异常关机",
-                            6005 => "事件日志服务启动",
-                            6006 => "事件日志服务停止",
-                            19 when s.Contains("WindowsUpdate") => "系统更新",
-                            1000 when s == "Application Error" => "应用崩溃",
-                            1002 when s == "Application Hang" => "应用无响应",
-                            1001 when s.Contains("WER-SystemError") => "系统错误检查",
-                            _ => e.Level == 2 ? "错误" : ""
-                        };
-                        if (tag != "") data.Add((e.TimeCreated ?? DateTime.MinValue, tag, s + " · " + e.Id));
-                    }
-                }
-                catch (Exception) { data.Add((DateTime.Now, channel, "日志不可用")); }
-            }
-            return data.OrderByDescending(x => x.time).ToList();
-        });
-        if (closed || version != v) return;
-        host.Children.Clear();
-        host.Children.Add(Text("每个日志最多读取最近 250 条匹配记录 · 只读"));
-        host.Children.Add(Tiles(("异常关机或重启事件", items.Count(x => x.name is "异常重启" or "异常关机").ToString()),("应用崩溃",items.Count(x => x.name == "应用崩溃").ToString()),("应用无响应",items.Count(x => x.name == "应用无响应").ToString())));
-        host.Children.Add(Panel("系统与应用事件", items.Count == 0 ? [Empty("该时段没有匹配的记录")] : items.Take(90).Select(x => Kv(x.time.ToString("MM-dd HH:mm") + "　" + x.name, x.source)).ToArray()));
-    }
     UIElement Switch(string name, string key, int d = 0)
     {
         var s = new ToggleSwitch { IsOn = Opt(key, d) == 1, OnContent = "开", OffContent = "关", MinWidth = 90 };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(s,name);
-        s.Toggled += (sender, _) => Save(key, ((ToggleSwitch)sender).IsOn ? 1 : 0); return Pair(HeatmapNote(name,Dark ? "F6F7FB" : "202026"), s);
+        s.Toggled += (_, _) =>
+        {
+            if (Opt(key,d) != (s.IsOn ? 1 : 0)) Save(key, s.IsOn ? 1 : 0);
+            s.IsOn = Opt(key,d) != 0;
+        };
+        var label = Text(name);
+        label.TextWrapping = TextWrapping.Wrap;
+        return Pair(label, s);
     }
     UIElement Select(string name, string key, int d, string[] names, int[] values)
     {
@@ -150,12 +136,10 @@ public partial class App
         return Pair(Text(name), c);
     }
     Action? updateDisplayModes;
-    UIElement DisplayModes()
+    UIElement DisplayModes(Expander floating)
     {
         string[] modes = ["横向悬浮", "竖向贴边", "完全贴边", "仅托盘"];
         var buttons = new Button[4];
-        var note = Text("", 12, false, Sub);
-        note.TextWrapping = TextWrapping.Wrap;
         void Sync()
         {
             int value = Math.Clamp(Opt("Mode"), 0, 3);
@@ -164,7 +148,7 @@ public partial class App
                 buttons[i].Content = (value == i ? "✓  " : "") + modes[i];
                 buttons[i].Style = (Style)Resources[value == i ? "AccentButtonStyle" : "DefaultButtonStyle"];
             }
-            note.Text = value == 3 ? "桌面组件已隐藏。可在这里或托盘菜单恢复显示，统计状态不变。" : "再次点击已选中的贴边模式，即可隐藏桌面组件。";
+            floating.Visibility = value == 3 ? Visibility.Collapsed : Visibility.Visible;
         }
         for (int i = 0; i < 4; i++)
         {
@@ -181,6 +165,7 @@ public partial class App
                 Save("Mode", next);
                 Sync();
             });
+            if (choice is 1 or 2) ToolTipService.SetToolTip(buttons[i],"再次点击可隐藏桌面组件");
             buttons[i].HorizontalAlignment = HorizontalAlignment.Stretch;
             buttons[i].Padding = new Thickness(4, 7, 4, 7);
         }
@@ -188,7 +173,7 @@ public partial class App
         Sync();
         var box = Col(8);
         box.Children.Add(Columns(buttons, 4));
-        box.Children.Add(note);
+
         return box;
     }
     Expander SettingsFold(string title, UIElement body)
@@ -207,61 +192,8 @@ public partial class App
             Width=30, Height=30, Child=Icon(glyph,15,Accent) };
         return Leading(mark,Text(name,16,true));
     }
-    void Settings()
+    UIElement StartupCard()
     {
-        var search = new TextBox { PlaceholderText = "搜索设置，如「温度」「热力图」「导出」", Text = settingsQuery,
-            HorizontalAlignment = HorizontalAlignment.Stretch, MaxLength = 50, MinHeight = 37 };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search,"搜索设置");
-        var tabs=Row();
-        tabs.Spacing=2;
-        string[] sections=["全部","显示","系统","数据","关于"];
-        int section=1;
-        var groups = new List<(int Section,string Terms, UIElement Card)>();
-        void Group(string terms, UIElement card)
-        {
-            groups.Add((section,terms,card));
-            if(card is Border {Child:StackPanel panel} && panel.Children.FirstOrDefault() is TextBlock title)
-            {
-                string glyph=title.Text switch {
-                    "桌面组件"=>"\uE7F4","采样与性能"=>"\uE9D9","硬件温度"=>"\uE9CA",
-                    "统计中心外观"=>"\uE790","提醒与负载记录"=>"\uEA8F","本机统计"=>"\uE72E",
-                    "数据与存储"=>"\uE8B7","数据导出"=>"\uE896",_=>"\uE713"
-                };
-                panel.Children[0]=SettingTitle(glyph,title.Text);
-            }
-            Add(card);
-        }
-        var ribbon=new Border { Child=tabs,Padding=new Thickness(3),CornerRadius=new CornerRadius(8),
-            Background=Brush(Dark?"303B4E":"E3EBF8"),HorizontalAlignment=HorizontalAlignment.Left };
-        var find=Leading(Icon("\uE721",16,Sub),search);
-        if(narrow || tiny)
-        {
-            var toolbar=Col(8);
-            toolbar.Children.Add(find);
-            toolbar.Children.Add(ribbon);
-            Add(toolbar);
-        }
-        else Add(Pair(find,ribbon));
-        Group("任务栏监控 背景 原生透明 轻柔半透明 独立胶囊 不透明度 分隔线 网速 CPU GPU 内存 温度 键鼠 速度 资源 指标 隐藏 全屏 样式 极简数字 双行紧凑 微型仪表 排列顺序 显示 开关", TaskbarCard());
-        var extra = Col();
-        extra.Children.Add(Switch("窗口置顶", "Top", 1));
-        extra.Children.Add(Switch("自动吸附", "Snap", 1));
-        extra.Children.Add(Switch("全屏时隐藏", "Hide", 1));
-        extra.Children.Add(Select("透明度", "Opacity", 96, ["60%", "75%", "85%", "96%", "100%"], [60,75,85,96,100]));
-        extra.Children.Add(Select("圆角", "Corners", 12, ["直角", "小", "标准", "大"], [0,8,12,18]));
-        var floating = SettingsFold("悬浮窗外观与行为",extra);
-        Group("悬浮窗 桌面 小组件 横向 竖向 完全贴边 仅托盘 窗口置顶 自动吸附 透明度 圆角 全屏 隐藏", Panel("桌面组件", DisplayModes(), floating));
-        section=2;
-        Group("刷新间隔 频率 采样 省电模式 动画",Panel("采样与性能",
-            Select("刷新间隔", "Interval", 2, Enumerable.Range(1,10).Select(i => $"{i} 秒").ToArray(), Enumerable.Range(1,10).ToArray()),
-            Switch("省电模式", "Low"), HeatmapNote("省电时降低刷新频率并减少动画。统计结果按分钟汇总，打开统计中心时同步最新数据。", Sub)));
-        Group("温度 硬件 GPU CPU 显卡 传感器 历史 提醒 高温 过热 阈值", SensorSettings());
-        section=1;
-        Group("外观 主题 深色 浅色 黑暗模式 跟随系统 强调色 透明效果 云母 显示密度 紧凑",
-            Panel("统计中心外观",Select("应用主题", "Theme", 0, ["跟随系统", "浅色", "深色"], [0,1,2]),
-                Switch("跟随系统强调色", "SystemAccent",1), Switch("云母背景", "Glass",1),
-                Select("显示密度", "Density",0,["舒适","紧凑"],[0,1])));
-        section=2;
         var auto = new ToggleSwitch { OnContent = "开", OffContent = "关", MinWidth = 90 };
         const string path = @"Software\Microsoft\Windows\CurrentVersion\Run";
         try
@@ -288,63 +220,233 @@ public partial class App
                 Info("无法更新开机启动",Text("请检查当前用户的启动项权限。"));
             }
         };
-        Group("常规 开机启动 启动提示 后台 通知 自启 空闲判定 本地播放器保持计时",Panel("常规",Pair(Text("开机启动"),auto),
-            Switch("手动启动到托盘时提示","StartupHint",1),
-            Select("空闲判定", "Idle", 5, ["3 分钟", "5 分钟", "10 分钟", "15 分钟"], [3,5,10,15]),Switch("本地播放器保持计时","Video",1)));
-        Group("提醒 通知 休息间隔 连续使用 月流量 阈值 高内存 持续高负载 CPU 高占用",Panel("提醒与负载记录",
-            Switch("连续使用提醒","Remind"),Select("休息间隔","Rest",60,["30 分钟","60 分钟","90 分钟"],[30,60,90]),
-            Select("月流量提醒","Limit",0,["关闭","100 GB","300 GB","1 TB"],[0,100,300,1024]),
-            Switch("高内存提醒","Alert"), Select("内存阈值","Threshold",90,["80%","90%","95%"],[80,90,95]),
-            Switch("CPU 持续高负载提醒","HighCpuNotice"), Select("CPU 记录阈值","HighCpu",90,["70%","80%","90%","95%"],[70,80,90,95]),
-            HeatmapNote("CPU 连续 3 分钟达到阈值，记录到「系统健康」。同一段高负载只记一次。",Sub)));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(auto,"开机启动");
+        return Panel("",SettingTitle("\uE7E8","启动与运行"),Pair(Text("开机启动"),auto),
+            Switch("启动到托盘时提示","StartupHint",1),Switch("省电模式","Low"));
+    }
+
+    // Follow the actual saved value. Hiding an option never resets it.
+    UIElement WithOption(string label, string key, Func<UIElement> create)
+    {
+        var row = (Grid)Switch(label,key);
+        var toggle = (ToggleSwitch)row.Children[1];
+        var slot = new Border { Margin = new Thickness(16,0,0,0) };
+        void Sync()
+        {
+            if (toggle.IsOn) slot.Child ??= create();
+            slot.Visibility = toggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
+        }
+        toggle.Toggled += (_,_) => Sync();
+        Sync();
+        var stack = Col(4);
+        stack.Children.Add(row);
+        stack.Children.Add(slot);
+        return stack;
+    }
+
+    UIElement CollectionCard()
+    {
+        var keys = (Grid)Switch("键盘次数","Keys",1);
+        var heat = (Grid)Switch("按键热力图","Heat");
+        var apps = (Grid)Switch("前台应用与进程","Apps",1);
+        var perApp = (Grid)Switch("按应用记录键位","AppHeat");
+        var replay = (Grid)Switch("性能回溯","Replay");
+        static ToggleSwitch Toggle(Grid control) => (ToggleSwitch)control.Children[1];
+        var hint = SensorNote("");
+        void Sync()
+        {
+            bool keyboard = Toggle(keys).IsOn, foreground = Toggle(apps).IsOn;
+            bool heatmap = keyboard && Toggle(heat).IsOn;
+            void Depends(Grid control, bool allowed, string reason)
+            {
+                var toggle = Toggle(control);
+                toggle.IsEnabled = allowed || toggle.IsOn;
+                control.Opacity = allowed ? 1 : 0.66;
+                ToolTipService.SetToolTip(control, allowed ? null : reason);
+            }
+            Depends(heat,keyboard,"先开启键盘次数");
+            Depends(perApp,heatmap && foreground,"需要按键热力图和前台应用记录");
+            Depends(replay,foreground,"先开启前台应用与进程");
+            hint.Text = !foreground && (Toggle(replay).IsOn || Toggle(perApp).IsOn) ? "前台应用记录已关闭，依赖它的统计已暂停。"
+                : !keyboard && Toggle(heat).IsOn ? "开启键盘次数后恢复热力图。"
+                : !heatmap && Toggle(perApp).IsOn ? "开启热力图后恢复应用键位统计。" : "";
+            hint.Visibility = hint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        foreach (var control in new[]{keys,heat,apps,perApp,replay})
+            Toggle(control).Toggled += (_,_) => Sync();
+        Sync();
+        var privacy = Flat(Row(Icon("\uE72E",13,Accent), Text("记录范围",13,false,Accent)), () =>
+        {
+            var details = Col(12);
+            details.Children.Add(SensorNote("键鼠统计保存次数、滚轮和移动距离。热力图按天累计键位次数，不保存输入文字、按键顺序或鼠标轨迹。"));
+            details.Children.Add(SensorNote("应用统计包括程序路径、进程 ID、启动时间与前台时长，不含窗口标题。按应用记录键位需同时开启热力图和前台应用记录。"));
+            details.Children.Add(SensorNote("性能回溯需要前台应用记录。每 5 分钟保存一次进程快照，负载高时提高采样频率，最多保留 30 天或 50 万条进程记录。"));
+            Info("本机统计", details, "\uE72E");
+        }, "查看记录范围");
+        return Panel("",Pair(SettingTitle("\uE9D9","本机统计"),privacy),apps,replay,
+            new Border{Height=1,Background=Brush(DetailLine)},keys,heat,perApp,Switch("鼠标活动","Mouse",1),
+            Switch("网卡流量","Network",1),hint);
+    }
+
+    void Settings()
+    {
+        var search = new TextBox { PlaceholderText = "搜索所有设置", Text = settingsQuery,
+            HorizontalAlignment = HorizontalAlignment.Stretch, MaxLength = 50, MinHeight = 37 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search,"搜索设置");
+        string[] sections=["常规","显示","监控与数据","关于"];
+        settingsSection = Math.Clamp(settingsSection,0,sections.Length-1);
+        var tabs=Row();
+        tabs.Spacing=2;
+        var ribbon=new Border { Child=tabs,Padding=new Thickness(3),CornerRadius=new CornerRadius(8),
+            Background=Brush(Dark?"303B4E":"E3EBF8"),HorizontalAlignment=HorizontalAlignment.Left };
+        var find=Leading(Icon("\uE721",16,Sub),search);
+        if(narrow || tiny)
+        {
+            var toolbar=Col(8);
+            toolbar.Children.Add(ribbon);
+            toolbar.Children.Add(find);
+            Add(toolbar);
+        }
+        else Add(Pair(find,ribbon));
+
+        // Build a card only when it first becomes visible, then keep its state
+        // while the user searches or switches between tabs on this page.
+        var groups = new List<(int Section,string Terms,Func<UIElement> Build,string Extra)>();
+        var loaded = new Dictionary<int,UIElement>();
+        var host = content;
+        int revision = version;
+        int section=0;
+        void Group(string terms, Func<UIElement> build, string extra = "") => groups.Add((section,terms + " " + extra,build,extra));
+        Expander Fold(string label, Func<UIElement> create)
+        {
+            var slot = new Border();
+            var fold = SettingsFold(label,slot);
+            fold.Expanding += (_,_) => slot.Child ??= create();
+            return fold;
+        }
+        Group("常规 启动与运行 开机启动 启动到托盘时提示 通知 自启 省电模式 动画",StartupCard);
+        Group("外观 主题 深色 浅色 黑暗模式 跟随系统 强调色 透明效果 云母背景 显示密度 紧凑", () =>
+            Panel("", SettingTitle("\uE790","外观"), Select("应用主题", "Theme", 0, ["跟随系统", "浅色", "深色"], [0,1,2]),
+                Switch("跟随系统强调色", "SystemAccent",1), Switch("云母背景", "Glass",1),
+                Select("显示密度", "Density",0,["舒适","紧凑"],[0,1])));
+        Group("提醒 通知 休息间隔 连续使用 月流量 阈值 高内存 持续高负载 CPU 高占用", () => Fold("使用与负载提醒", () =>
+        {
+            var rows = Col();
+            rows.Children.Add(WithOption("连续使用提醒","Remind",()=> Select("休息间隔","Rest",60,["30 分钟","60 分钟","90 分钟"],[30,60,90])));
+            rows.Children.Add(Select("月流量提醒","Limit",0,["关闭","100 GB","300 GB","1 TB"],[0,100,300,1024]));
+            rows.Children.Add(WithOption("高内存提醒","Alert",()=> Select("内存阈值","Threshold",90,["80%","90%","95%"],[80,90,95])));
+            var cpu=Switch("CPU 持续高负载提醒","HighCpuNotice");
+            ToolTipService.SetToolTip(cpu,"连续 3 分钟达到阈值时提醒，可在高级监控中调整阈值。");
+            rows.Children.Add(cpu);
+            return rows;
+        }));
+
+        section=1;
+        Group("任务栏监控 网速 CPU GPU 内存 温度 键鼠 速度 资源 指标 样式 极简数字 双行紧凑 微型仪表 显示 开关",TaskbarCard,
+            "高级设置 背景 原生透明 轻柔半透明 独立胶囊 不透明度 分隔线 排列顺序 全屏时隐藏");
+        Group("悬浮窗 桌面组件 横向 竖向 完全贴边 仅托盘", () =>
+        {
+            var floating = Fold("外观与行为",() =>
+            {
+                var extra = Col();
+                extra.Children.Add(Switch("窗口置顶", "Top", 1));
+                extra.Children.Add(Switch("自动吸附", "Snap", 1));
+                extra.Children.Add(Switch("全屏时隐藏", "Hide", 1));
+                extra.Children.Add(Select("透明度", "Opacity", 96, ["60%", "75%", "85%", "96%", "100%"], [60,75,85,96,100]));
+                extra.Children.Add(Select("圆角", "Corners", 12, ["直角", "小", "标准", "大"], [0,8,12,18]));
+                return extra;
+            });
+            return Panel("",SettingTitle("\uE7F4","桌面组件"), DisplayModes(floating),floating);
+        },"外观与行为 窗口置顶 自动吸附 透明度 圆角 全屏时隐藏");
+        section=2;
+        Group("本机统计 记录范围 隐私 键盘次数 鼠标活动 按键热力图 应用热力图 按应用记录键位 分应用记录 前台应用与进程 性能回溯 读写 资源快照 进程快照 网卡流量",CollectionCard);
+        Group("检测温度 增强读取 CPU 温度来源 传感器 硬件", ()=>TemperaturePanel(),"来源 HWiNFO AMD ADL 高级");
+        Group("温度 硬件 GPU CPU 显卡 历史 温度峰值 提醒 高温 过热 阈值", SensorSettings);
+        Group("数据与存储 数据 存储 路径 文件夹 目录 位置 迁移 备份",StoragePanel);
+        Group("数据导出 数据 导出 记录 文件 统计 CSV 每日汇总",ExportPanel);
+        Group("高级监控 刷新间隔 频率 采样 CPU 记录阈值 高负载 空闲判定 播放视频时保持计时 本地播放器 计时",()=>Fold("高级监控",()=>
+        {
+            var advanced=Col();
+            advanced.Children.Add(Select("刷新间隔", "Interval", 2, Enumerable.Range(1,10).Select(i => $"{i} 秒").ToArray(), Enumerable.Range(1,10).ToArray()));
+            advanced.Children.Add(Select("空闲判定", "Idle", 5, ["3 分钟", "5 分钟", "10 分钟", "15 分钟"], [3,5,10,15]));
+            advanced.Children.Add(Switch("播放视频时保持计时","Video",1));
+            var threshold=Select("CPU 记录阈值","HighCpu",90,["70%","80%","90%","95%"],[70,80,90,95]);
+            ToolTipService.SetToolTip(threshold,"持续 3 分钟达到该值会记入系统诊断。");
+            advanced.Children.Add(threshold);
+            return advanced;
+        }));
+        Group("数据库 管理 维护 容量 占用 大小 记录数量 查看用量 重建汇总 日志 统计 历史",()=>Fold("数据库管理",DatabasePanel));
         section=3;
-        Group("数据 存储 路径 文件夹 目录 位置 迁移 备份",StoragePanel());
-        Group("数据库 管理 维护 容量 占用 大小 记录数量 查看用量 重建汇总 日志 统计 历史",DatabasePanel());
-        Group("数据 导出 记录 文件 统计 CSV 每日汇总",ExportPanel());
-        Group("本机统计 采集 隐私 键盘次数 鼠标活动 按键热力图 应用热力图 分应用记录 前台应用与进程 性能回溯 读写 资源快照 进程快照 网卡流量",
-            Panel("本机统计",Switch("键盘次数","Keys",1), Switch("鼠标活动","Mouse",1), Switch("按键热力图","Heat"),
-            Switch("记录前台应用与进程","Apps",1), Switch("按应用记录键位","AppHeat"),
-            HeatmapNote("按应用记录需同时开启键盘次数、按键热力图和前台应用记录。按天累计各键次数，不保存输入文字或按键顺序。",Sub),
-            Switch("性能回溯","Replay"),
-            HeatmapNote("需开启前台应用记录。" + ReplayHelp, Sub),
-            Switch("网卡流量","Network",1),
-            HeatmapNote("开启应用统计后，在本机记录程序路径、进程 ID 和启动时间。关闭后停止记录应用和快照。查看实时资源或识别历史应用时，会临时读取进程信息。不保存键入内容、窗口标题和鼠标轨迹。",Sub)));
-        section=4;
-        Group("关于汐 版本 检查更新 GitHub 反馈 开源许可 贡献 第三方",AboutPanel());
-        var empty = Panel("没有匹配的设置", Text("试试更短的名称，或清空搜索框。",13,false,Sub));
+        Group("关于汐 版本 检查更新 GitHub 反馈 开源许可 贡献 第三方", AboutPanel);
+
+        var empty = Panel("",Text("没有匹配的设置",14,true),Btn("清空搜索",()=> search.Text=""));
         Add(empty);
+        var opened = new HashSet<Expander>();
         void SelectSection(int i)
         {
             settingsSection=i;
-            for(int n=0;n<tabs.Children.Count;++n)
-                ((Button)tabs.Children[n]).Style=(Style)Resources[n==i?"AccentButtonStyle":"SubtleButtonStyle"];
             if(search.Text.Length>0) search.Text="";
-            Filter();
+            else Filter();
+            ScrollTo(0);
         }
         for(int i=0;i<sections.Length;i++)
         {
             int n=i;
-            var tab=Btn(sections[i],()=>SelectSection(n),i==settingsSection);
+            var tab=Btn(sections[i],()=>SelectSection(n));
             tab.MinWidth = 0;
             tab.Padding=new Thickness(tiny ? 6 : 13,5,tiny ? 6 : 13,5);
             tabs.Children.Add(tab);
         }
+        static Expander? FindFold(UIElement node)
+        {
+            if (node is Expander found) return found;
+            if (node is Border {Child: { } child}) return FindFold(child);
+            if (node is StackPanel stack)
+                foreach (var item in stack.Children)
+                    if (FindFold(item) is { } match) return match;
+            return null;
+        }
         void Filter()
         {
+            if (revision != version || host != content) return;
             settingsQuery = search.Text.Trim();
-            int visible = 0;
-            foreach (var group in groups)
+            bool searching = settingsQuery.Length != 0;
+            for(int n=0;n<tabs.Children.Count;++n)
+                ((Button)tabs.Children[n]).Style=(Style)Resources[!searching && n==settingsSection?"AccentButtonStyle":"SubtleButtonStyle"];
+            int visible = 0, position = 1;
+            for(int i=0;i<groups.Count;i++)
             {
-                bool show = settingsQuery.Length>0 ? group.Terms.Contains(settingsQuery,StringComparison.OrdinalIgnoreCase)
-                    : settingsSection==0 || group.Section==settingsSection;
-                group.Card.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-                if (show) visible++;
+                var group = groups[i];
+                bool show = searching ? group.Terms.Contains(settingsQuery,StringComparison.OrdinalIgnoreCase)
+                    : group.Section==settingsSection;
+                if (!loaded.TryGetValue(i,out var card))
+                {
+                    if (!show) continue;
+                    card = group.Build();
+                    loaded[i] = card;
+                    host.Children.Insert(position,card);
+                }
+                ++position;
+                card.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                if (!show) continue;
+                ++visible;
+                if (!searching) continue;
+                bool matchSource = group.Section == 2 && settingsQuery.EndsWith("来源") && group.Extra.Contains("来源");
+                if ((card is Expander || matchSource || group.Extra.Contains(settingsQuery,StringComparison.OrdinalIgnoreCase))
+                    && FindFold(card) is { IsExpanded:false } fold)
+                {
+                    fold.IsExpanded = true;
+                    opened.Add(fold);
+                }
+            }
+            if(!searching)
+            {
+                foreach(var fold in opened) fold.IsExpanded = false;
+                opened.Clear();
             }
             empty.Visibility = visible == 0 ? Visibility.Visible : Visibility.Collapsed;
-            if(settingsQuery.Length>0) floating.IsExpanded = floating.Visibility==Visibility.Visible &&
-                groups.Any(g=>g.Terms.StartsWith("悬浮窗") && g.Card.Visibility==Visibility.Visible);
         }
-        search.TextChanged += (_,_) => Filter();
+        search.TextChanged += (_,_) => { Filter(); ScrollTo(0); };
         Filter();
     }
 }

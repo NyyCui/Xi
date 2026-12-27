@@ -98,7 +98,7 @@ public partial class App
         details.Children.Add(new Border {Height=1,Background=Brush(DetailLine)});
         foreach(var x in info.Items.OrderByDescending(x=>sizes?x.Bytes:x.Count))
             details.Children.Add(Line(x.Name,x.Count.ToString("N0"),sizes?Size(x.Bytes):"", (sizes?x.Bytes:x.Count)/(double)total));
-        details.Children.Add(HeatmapNote(sizes?"占比按所列数据表及索引计算。空表也可能占用已分配的空间。":"当前系统未提供分表大小，按记录数排列。",Sub));
+        details.Children.Add(HeatmapNote(sizes?"占比包含索引空间。":"当前系统未提供分表大小，按记录数排列。",Sub));
         var list=SettingsFold($"存储明细   ·   {info.Items.Count} 类数据",details);
         list.IsExpanded=expanded;
         body.Children.Add(list);
@@ -106,7 +106,7 @@ public partial class App
     }
     UIElement DatabasePanel()
     {
-        var status=HeatmapNote("按需查询本地用量。原始记录会一直保留。",Sub);
+        var status=HeatmapNote("本地存储用量",Sub);
         var check=new Button{Content="查看用量"};
         var refresh=new Button{Content="重建汇总"};
         check.Style=(Style)Resources["AccentButtonStyle"];
@@ -150,7 +150,7 @@ public partial class App
                 results.Child=view;
                 results.Visibility=Visibility.Visible;
                 check.Content="刷新用量";
-                status.Text=(rebuild?"汇总已重建。":"")+$"更新于 {DateTime.Now:HH:mm}  ·  空闲页会在写入时复用。";
+                status.Text=(rebuild?"汇总已重建。":"")+$"更新于 {DateTime.Now:HH:mm}";
             }
             catch(Exception){if(!closed && version==stamp)status.Text="读取或维护未完成。可稍后重试，原始记录仍保留。";}
             finally
@@ -161,9 +161,13 @@ public partial class App
         }
         check.Click+=async (_,_)=>await Inspect(false);
         refresh.Click+=async (_,_)=>await Inspect(true);
-        var note=HeatmapNote("汇总不完整时可重新生成小时和每日统计。原始记录不会被删除。",Sub);
+        var note=HeatmapNote("重新计算小时和每日统计。",Sub);
         refresh.Style=(Style)Resources["SubtleButtonStyle"];
-        return Panel("",Pair(SettingTitle("\uEDA2","数据库管理"),check),status,results,
-            new Border {Height=1,Background=Brush(DetailLine)},Pair(note,refresh));
+        var body = Col(10);
+        body.Children.Add(Pair(status,check));
+        body.Children.Add(results);
+        body.Children.Add(new Border {Height=1,Background=Brush(DetailLine)});
+        body.Children.Add(Pair(note,refresh));
+        return body;
     }
 }

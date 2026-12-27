@@ -14,72 +14,118 @@ public partial class App
     sealed record DriveReading(int Number, bool Nvme, int Temperature, int Used, int Warning);
     sealed record HardwareReading(DateTime Time, int Cpu, int Frequency, int CpuTemp, int CpuWatts,
         int Gpu, int GpuTemp, int GpuWatts, int GpuFan, int Dedicated, int Capacity, int Shared,
-        int RelativePower, int CpuFan, DriveReading[] Disks);
+        int RelativePower, int CpuFan, DriveReading[] Disks, int CpuSource, int SensorStatus);
     sealed record ThermalPoint(DateTime Time, int Cpu, int Gpu, int Disk);
     Task<HardwareReading>? sensorProbe;
     long lastProbeStart;
     bool lastProbeHasDisks;
 
-    // Numeric protocol only. No device identifiers, executable names or
-    // intermediate files. The native helper exits before starting the monitor.
-    static async Task<HardwareReading> ReadHardware(bool includeDisks)
+    int lastProbeMode;
+    int CpuProbeMode => Opt("EnhancedTemp") == 0 || Opt("TempSource") == 1 ? 0 : Opt("TempSource") == 2 ? 2 : 1;
+
+    // A single outstanding request per pipe. Live sessions reuse the worker.
+    // Closing the input ends its blocking read, including on a parent crash.
+    sealed class SensorSession : IDisposable
     {
-        var info = new ProcessStartInfo(System.IO.Path.Combine(InstallDir, "Xi.exe"), includeDisks ? "--sensor-query" : "--sensor-live")
+        Process? child;
+        readonly CancellationTokenSource lifetime = new();
+        public void Dispose()
         {
-            CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true,
-            WorkingDirectory = InstallDir
-        };
-        using var child = Process.Start(info) ?? throw new InvalidOperationException();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-        try
-        {
-            var output = child.StandardOutput.ReadToEndAsync(timeout.Token);
-            await child.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            string[] lines = (await output.ConfigureAwait(false)).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (child.ExitCode != 0 || lines.Length == 0 || !lines[0].StartsWith("XI2 ", StringComparison.Ordinal))
-                throw new InvalidDataException();
-            static int[] Fields(string s, int count)
+            lifetime.Cancel();
+            lock (lifetime)
             {
-                var parts = s.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var p = child;
+                child = null;
+                if (p == null) return;
+                _ = Task.Run(async () =>
+                {
+                    using (p)
+                    {
+                        try
+                        {
+                            p.StandardInput.Close();
+                            using var grace = new CancellationTokenSource(1500);
+                            await p.WaitForExitAsync(grace.Token);
+                        }
+                        catch { try { if (!p.HasExited) p.Kill(); } catch { } }
+                    }
+                });
+            }
+        }
+        public async Task<HardwareReading> Read(bool disk, int mode)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(8));
+            var token = timeout.Token;
+            Process p;
+            lock (lifetime)
+            {
+                token.ThrowIfCancellationRequested();
+                p = child ??= Process.Start(new ProcessStartInfo(System.IO.Path.Combine(InstallDir, "Xi.exe"), "--sensor-stream")
+                {
+                    CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true,
+                    RedirectStandardInput = true, WorkingDirectory = InstallDir
+                }) ?? throw new InvalidOperationException();
+            }
+            // Windows anonymous pipe reads may still be blocked after cancellation.
+            // Break a wedged driver call even if StreamReader cannot cancel it.
+            using var interrupt = token.Register(() =>
+            {
+                try { if (!p.HasExited) p.Kill(); } catch { }
+            });
+            await p.StandardInput.BaseStream.WriteAsync(new byte[] { (byte)('0' + mode + (disk ? 3 : 0)) }, token);
+            await p.StandardInput.BaseStream.FlushAsync(token);
+            async Task<int[]> Fields(int count, string prefix = "")
+            {
+                var line = await p.StandardOutput.ReadLineAsync(token);
+                token.ThrowIfCancellationRequested();
+                if (line == null || !line.StartsWith(prefix, StringComparison.Ordinal)) throw new InvalidDataException();
+                var parts = line[prefix.Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length != count) throw new InvalidDataException();
                 return Array.ConvertAll(parts, x => int.Parse(x, CultureInfo.InvariantCulture));
             }
-            var v = Fields(lines[0][4..], 14);
-            if (v[13] is < 0 or > 16 || lines.Length != v[13] + 1) throw new InvalidDataException();
+            var v = await Fields(16, "XI3 ");
+            if (v[13] is < 0 or > 16 || v[14] is < 0 or > 2 || v[15] is < 0 or > 5 ||
+                (v[14] == 0 ? v[2] != -1 : v[2] is < 1 or > 135)) throw new InvalidDataException();
             var disks = new DriveReading[v[13]];
             for (int i = 0; i < disks.Length; i++)
             {
-                var d = Fields(lines[i + 1], 5);
+                var d = await Fields(5);
                 disks[i] = new(d[0], d[1] == 1, d[2], d[3], d[4]);
             }
             return new(DateTime.Now, v[0], v[1], v[2], v[3], v[4], v[5], v[6],
-                v[7], v[8], v[9], v[10], v[11], v[12], disks);
-        }
-        catch (OperationCanceledException)
-        {
-            try { if (!child.HasExited) child.Kill(); }
-            catch (Exception) { }
-            throw;
+                v[7], v[8], v[9], v[10], v[11], v[12], disks, v[14], v[15]);
         }
     }
 
-    Task<HardwareReading> ProbeHardware(bool refresh, bool disk)
+    static async Task<HardwareReading> ReadOnce(bool disk, int mode)
     {
+        using var session = new SensorSession();
+        return await session.Read(disk, mode);
+    }
+    Task<HardwareReading> ProbeHardware(bool refresh, bool disk, bool trial = false, SensorSession? stream = null)
+    {
+        if (trial) return Task.Run(() => ReadOnce(false, 2));
+        int mode = disk ? 0 : CpuProbeMode;
         long now = Environment.TickCount64;
-        if (sensorProbe == null || (disk && !lastProbeHasDisks) || (sensorProbe.IsCompleted &&
-            (refresh || !sensorProbe.IsCompletedSuccessfully || now - lastProbeStart >= 15000)))
+        if (sensorProbe == null || stream != null || lastProbeMode != mode || disk != lastProbeHasDisks ||
+            (sensorProbe.IsCompleted && (refresh || !sensorProbe.IsCompletedSuccessfully || now - lastProbeStart >= 15000)))
         {
             lastProbeStart = now;
+            lastProbeMode = mode;
             lastProbeHasDisks = disk;
-            sensorProbe = Task.Run(() => ReadHardware(disk));
+            sensorProbe = Task.Run(() => stream == null ? ReadOnce(disk, mode) : stream.Read(disk, mode));
         }
         return sensorProbe;
     }
 
-    UIElement SensorSettings() => Panel("硬件温度",
-        Switch("记录温度峰值", "SensorHistory"), Switch("高温提醒", "ThermalAlert"),
-        Select("提醒阈值", "ThermalLimit", 85, ["65°C", "70°C", "75°C", "80°C", "85°C", "90°C", "95°C"], [65, 70, 75, 80, 85, 90, 95]),
-        SensorNote("只记录设备实际报告的 CPU、GPU 和磁盘温度。达到阈值时提醒，15 分钟内不重复。省电模式和电池供电会降低采样频率。"));
+    UIElement SensorSettings()
+    {
+        var alert = WithOption("高温提醒","ThermalAlert",()=>Select("提醒阈值", "ThermalLimit", 85,
+            ["65°C", "70°C", "75°C", "80°C", "85°C", "90°C", "95°C"], [65, 70, 75, 80, 85, 90, 95]));
+        ToolTipService.SetToolTip(alert,"CPU、GPU 或磁盘达到阈值时提醒，间隔 15 分钟。");
+        return Panel("",SettingTitle("\uEA8F","温度记录与提醒"),Switch("记录温度峰值", "SensorHistory"), alert);
+    }
 
     TextBlock SensorNote(string value)
     {
@@ -100,31 +146,33 @@ public partial class App
         var shell = Col(12);
         var actions = Row();
         var once = new Button { Content = "读取一次", Padding = new Thickness(12, 6, 12, 6) };
-        var play = new Button { Content = "开始实时", Padding = once.Padding };
+        var play = new Button { Content = "连续采样", Padding = once.Padding };
         actions.Children.Add(once);
         if (!disk) actions.Children.Add(play);
         var title = Row(Icon(disk ? "\uEDA2" : "\uE9D9", 17, Accent), Text(disk ? "磁盘传感器" : "硬件传感器", 16, true));
         if (tiny) { shell.Children.Add(title); shell.Children.Add(actions); }
         else shell.Children.Add(Pair(title, actions));
-        var status = SensorNote(disk ? "按需读取本机固定磁盘的温度与健康信息。" : "单次采样或开始实时查看，离开页面后停止实时采样。");
+        var status = SensorNote(disk ? "温度与健康状态" : "温度、频率与功耗");
         shell.Children.Add(status);
         var body = Col(12);
         shell.Children.Add(body);
-        var history = Col(10);
-        if (!disk) shell.Children.Add(history);
 
         var samples = new List<HardwareReading>(36);
-        bool live = false, loading = false, removed = false;
+        bool live = false, loading = false, removed = false, chartPaused = false;
+        var dashboard = disk ? null : liveView;
+        SensorSession? stream = null;
         int session = 0;
         var timer = new DispatcherTimer();
         bool Current() => !removed && !closed && !moving && token == version;
         void Stop()
         {
             timer.Stop();
+            stream?.Dispose();
+            stream = null;
             ++session;
             live = false;
-            play.IsEnabled = !loading;
-            play.Content = "开始实时";
+            play.IsEnabled = !chartPaused && !loading;
+            play.Content = "连续采样";
             once.IsEnabled = !loading;
         }
         async Task Read(bool refresh)
@@ -137,7 +185,7 @@ public partial class App
             if (body.Children.Count == 0) status.Text = "正在读取硬件传感器…";
             try
             {
-                var value = await ProbeHardware(refresh, disk);
+                var value = await ProbeHardware(refresh, disk, stream: live ? stream ??= new() : null);
                 if (!Current() || request != session) return;
                 if (samples.Count > 0 && (value.Time - samples[^1].Time).TotalSeconds > 45) samples.Clear();
                 if (samples.Count == 36) samples.RemoveAt(0);
@@ -158,7 +206,7 @@ public partial class App
             finally
             {
                 loading = false;
-                if (Current()) { once.IsEnabled = !live; play.IsEnabled = true; }
+                if (Current()) { once.IsEnabled = !live; play.IsEnabled = !chartPaused || live; }
             }
         }
         async void RefreshOnce(object sender, RoutedEventArgs args) => await Read(true);
@@ -167,12 +215,12 @@ public partial class App
             if (live)
             {
                 Stop();
-                status.Text = samples.Count > 0 ? $"已暂停  ·  最后更新于 {samples[^1].Time:HH:mm:ss}" : "已停止实时采样";
+                status.Text = samples.Count > 0 ? $"已暂停  ·  最后更新于 {samples[^1].Time:HH:mm:ss}" : "已停止采样";
                 return;
             }
             samples.Clear();
             live = true;
-            play.Content = "停止实时";
+            play.Content = "停止采样";
             once.IsEnabled = false;
             bool slow = Opt("Low") != 0;
             try { slow |= Windows.System.Power.PowerManager.PowerSupplyStatus == Windows.System.Power.PowerSupplyStatus.NotPresent; }
@@ -183,14 +231,42 @@ public partial class App
         }
         async void OnTick(object? sender, object args)
         {
-            if (!Current()) { timer.Stop(); return; }
+            if (!Current() || chartPaused || !live) { timer.Stop(); return; }
             if (!win.AppWindow.IsVisible ||
-                win.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized }) return;
+                win.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized })
+            {
+                if (!loading) { stream?.Dispose(); stream = null; }
+                return;
+            }
             await Read(true);
         }
+        void PauseSensors(bool pause)
+        {
+            chartPaused = pause;
+            if (live)
+            {
+                if (pause)
+                {
+                    ++session;
+                    timer.Stop();
+                    stream?.Dispose();
+                    stream = null;
+                    status.Text = "连续采样已随实时监控暂停";
+                }
+                else
+                {
+                    timer.Start();
+                    _ = Read(true);
+                }
+            }
+            play.IsEnabled = live || (!pause && !loading);
+        }
+        if (dashboard != null) dashboard.PauseChanged += PauseSensors;
         void Unload(object sender, RoutedEventArgs args)
         {
+            if (dashboard != null) dashboard.PauseChanged -= PauseSensors;
             removed = true;
+            stream?.Dispose();
             timer.Stop();
             timer.Tick -= OnTick;
             once.Click -= RefreshOnce;
@@ -201,8 +277,7 @@ public partial class App
         play.Click += ToggleLive;
         timer.Tick += OnTick;
         shell.Unloaded += Unload;
-        if (!disk) LoadThermalHistory(history, token);
-        if ((!disk || lastProbeHasDisks) && sensorProbe?.IsCompletedSuccessfully == true && Environment.TickCount64 - lastProbeStart < 15000)
+        if (disk == lastProbeHasDisks && (disk || lastProbeMode == CpuProbeMode) && sensorProbe?.IsCompletedSuccessfully == true && Environment.TickCount64 - lastProbeStart < 15000)
             _ = Read(false);
         return Panel("", shell);
     }
@@ -239,10 +314,9 @@ public partial class App
             if (temperature.Any(p => p.Cpu >= 0 || p.Gpu >= 0)) plots.Add(SensorPlot("实时温度", temperature, true, true));
             body.Children.Add(Columns(plots.ToArray(), 2));
         }
-        var note = "GPU 负载取主显卡最忙的引擎，功耗比例由驱动报告。";
-        if (h.CpuTemp < 0 || h.CpuWatts < 0 || h.GpuWatts < 0 || h.CpuFan < 0 || h.GpuFan < 0)
-            note += "未提供的项目显示“—”。若已使用 HWiNFO，可开启共享内存补充读数。";
-        body.Children.Add(SensorNote(note));
+        ToolTipService.SetToolTip(gpu,"GPU 负载取主显卡最忙的引擎。");
+        string origin = h.CpuSource switch { 1 => "HWiNFO", 2 => "AMD ADL", _ => "暂无读数" };
+        ToolTipService.SetToolTip(cpu,"CPU 温度来源  ·  " + origin);
     }
     void DisplayDiskHealth(StackPanel host, HardwareReading h)
     {
@@ -261,7 +335,7 @@ public partial class App
             return (UIElement)box;
         }).ToArray();
         host.Children.Add(Columns(cards, 2));
-        host.Children.Add(SensorNote("额定寿命用量来自 NVMe SMART，可超过 100%。无严重警告不代表磁盘不会故障。未提供读数时，请检查设备及存储驱动是否支持。"));
+        ToolTipService.SetToolTip(host,"额定寿命用量来自 NVMe SMART，可超过 100%。");
     }
 
     static ThermalPoint[] ReadThermalHistory(string folder, DateTime since, DateTime until, int span)
@@ -316,13 +390,13 @@ public partial class App
             if (points.Any(p => p.Cpu >= 0 || p.Gpu >= 0 || p.Disk >= 0))
             {
                 host.Children.Add(SensorPlot("历史温度峰值", points, true, false));
-                host.Children.Add(SensorNote("各时段显示记录到的最高温度。磁盘取本机固定磁盘中的最高值，缺失读数留空。"));
+                ToolTipService.SetToolTip(host,"磁盘温度取固定磁盘中的最高值。");
                 return;
             }
             host.Children.Add(Text("历史温度峰值", 14, true));
             host.Children.Add(SensorNote(Opt("SensorHistory") == 0
-                ? "在设置中开启“记录温度峰值”后，可按日、周、月或年回看变化。"
-                : "此时段暂无可用温度。后台按分钟保存，稍后刷新即可查看。"));
+                ? "开启「记录温度峰值」即可查看历史。"
+                : "此时段暂无温度记录。"));
         }
         catch (Exception)
         {

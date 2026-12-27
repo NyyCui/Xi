@@ -53,7 +53,9 @@ public partial class App
             global.Children.Add(HeatmapNote(summary, Sub));
             global.Children.Add(HeatmapGrid(data));
             string scale = Dark ? "颜色越亮" : "颜色越深";
-            global.Children.Add(HeatmapNote(scale + "，频次越高。悬停或点击查看次数。左右修饰键与回车分别合并，其他键含扩展功能键。开启前的按键无法补算。", Sub));
+            var legend = HeatmapNote(scale + "，按键越频繁。", Sub);
+            ToolTipService.SetToolTip(legend,"悬停或点击查看次数。左右修饰键、主键区和小键盘回车分别合并。");
+            global.Children.Add(legend);
         }
         else
         {
@@ -61,10 +63,10 @@ public partial class App
             var headline = Text(status, 14, true);
             headline.TextWrapping = TextWrapping.Wrap;
             message.Children.Add(headline);
-            string note = !keyboard ? "请先在设置的「本机统计」中开启键盘次数。"
-                : !enabled ? "键盘总数和键位分布分开记录。开启后仅在本机按天累计各键次数，不保存输入顺序。"
-                : past ? "当前仅能查看已记录的日期。" : "输入后点击刷新即可查看。统计中心不会自动刷新。";
-            message.Children.Add(HeatmapNote(note + "此前的按键总数无法还原键位分布。", Sub));
+            string note = !keyboard ? "请先开启键盘次数。"
+                : !enabled ? "开启后按天记录各键次数。"
+                : past ? "试试其他日期。" : "输入后点击刷新。";
+            message.Children.Add(HeatmapNote(note, Sub));
             global.Children.Add(new Border
             {
                 Background = Brush(Dark ? "202C40" : "F2F7FF"), CornerRadius = new CornerRadius(9),
@@ -74,15 +76,9 @@ public partial class App
         AddAppHeatPicker(body,global,keyboard,enabled);
         if (!keyboard) body.Children.Add(Btn("前往本机统计", () =>
         {
-            settingsSection = 3;
-            settingsQuery = "";
+            settingsSection = 2;
+            settingsQuery = "本机统计";
             Go(11);
-            root.DispatcherQueue.TryEnqueue(() =>
-            {
-                if (closed || page != 11) return;
-                scroll.UpdateLayout();
-                scroll.ChangeView(null, scroll.ScrollableHeight, null, true);
-            });
         }));
         else if (enabled && !past) body.Children.Add(Flat(Row(Icon("\uE72C", 13, Accent), Text("刷新统计", 13, true, Accent)), Refresh, "刷新统计"));
         else if (past && enabled && data.Total == 0) body.Children.Add(Btn("回到今天", () => { day = DateTime.Today; period = 0; Draw(); }));

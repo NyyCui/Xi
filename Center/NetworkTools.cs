@@ -12,12 +12,15 @@ public partial class App
     UIElement NetworkTools(long interruptions)
     {
         var group = Col(10);
-        var status = Text("按需采样 3 秒，仅汇总进程流量。延迟测试只访问当前局域网网关。", 12, false, Sub);
+        var status = Text("", 12, false, Sub);
+        status.Visibility = Visibility.Collapsed;
         status.TextWrapping = TextWrapping.Wrap;
         var result = Col(10);
         var progress = new ProgressBar { Visibility = Visibility.Collapsed };
         var live = new Button { Content = "应用网速" };
         var delay = new Button { Content = "网关延迟" };
+        ToolTipService.SetToolTip(live,"采样 3 秒，按应用汇总网速");
+        ToolTipService.SetToolTip(delay,"测试到本地网关的延迟");
         var allow = new Button { Content = Row(Icon("\uEA18", 14), Text("授权本次测速")) };
         allow.Visibility = Visibility.Collapsed;
         ToolTipService.SetToolTip(allow, "仅为 3 秒采样单独启动一个管理员进程，结束后自动退出。");
@@ -25,6 +28,7 @@ public partial class App
         async Task Measure(bool ping, bool elevated)
         {
             if (token != version || closed) return;
+            status.Visibility = Visibility.Visible;
             if (networkBusy) { status.Text = "上一次采样尚未结束，请稍后重试。"; return; }
             networkBusy = true;
             live.IsEnabled = delay.IsEnabled = false;
@@ -47,7 +51,7 @@ public partial class App
                 {
                     status.Text = report.Code switch
                     {
-                        5 or 1314 => "Windows 拒绝了实时采样。可为本次测速单独授权，或直接查看应用流量历史。",
+                        5 or 1314 => "本次测速需要管理员授权。",
                         1223 => "已取消授权，没有采集实时流量。",
                         _ => $"无法完成系统网络采样（{report.Code}）。请稍后重试。"
                     };

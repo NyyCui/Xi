@@ -272,8 +272,10 @@ public partial class App
             Draw();
         };
         var legend=Row(meanKey,peakKey);
-        var footer=Pair(legend,Text("空白时段无采样",11,false,Sub));
+        const string note = "空白时段没有有效采样。均值按采样次数加权，峰值取单次最高值。";
+        ToolTipService.SetToolTip(legend,note);
+        AutomationProperties.SetHelpText(plot,note);
         AutomationProperties.SetName(plot,$"{title}，平均 {total.Mean:F1}%，最高 {total.Peak}%，最低 {total.Low}%");
-        return Panel("",header,plot,footer);
+        return Panel("",header,plot,legend);
     }
 }

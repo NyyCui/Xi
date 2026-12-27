@@ -221,8 +221,19 @@ Plan arrange(const Gap &g, int style)
         p.style = style;
         for (int i = 0; i < amount && p.height + 44 <= room; ++i)
         {
-            p.add(order[(offset + i) % amount], 0, p.height, p.width, 44);
-            p.height += 44;
+            int k = order[(offset + i) % amount];
+            if (k == 3 && !cfg.taskTemperature)
+            {
+                int h = p.height + 88 <= room ? 44 : 22;
+                p.add(k, 0, p.height, p.width, h, 1);
+                p.add(k, 0, p.height + h, p.width, h, 2);
+                p.height += 2 * h;
+            }
+            else
+            {
+                p.add(k, 0, p.height, p.width, 44);
+                p.height += 44;
+            }
         }
         return p;
     }
@@ -234,15 +245,47 @@ Plan arrange(const Gap &g, int style)
     for (int n = 0; n < amount; ++n)
     {
         int k = order[(offset + n) % amount];
+        // Temperatures share one position in the item order. In a tight gap
+        // stack the pair instead of substituting whichever sensor is online.
+        if (k == 3)
+        {
+            bool both = cfg.taskTemperature == 0;
+            bool aligned = both && style == 1 && p.count >= 2 &&
+                           p.cells[p.count-2].kind == 1 && p.cells[p.count-1].kind == 2 &&
+                           p.cells[p.count-2].x == p.cells[p.count-1].x;
+            int available = room - x - 4;
+            int w = aligned ? 52 : min(76, available);
+            if (available < (aligned ? 52 : 66))
+                break;
+            if (both && style != 1 && available >= 144)
+            {
+                p.add(k, x, 0, 72, p.height, 1);
+                p.add(k, x + 72, 0, 72, p.height, 2);
+                x += 144;
+                continue;
+            }
+            if (both && p.height < 26)
+            {
+                p.add(k, x, 0, w / 2, p.height, 1);
+                p.add(k, x + w / 2, 0, w - w / 2, p.height, 2);
+            }
+            else if (both)
+            {
+                int half = p.height / 2;
+                p.add(k, x, 0, w, half, 1);
+                p.add(k, x, half, w, p.height - half, 2);
+                p.cells[p.count-1].alignedTemp = p.cells[p.count-2].alignedTemp = aligned;
+            }
+            else
+                p.add(k, x, 0, w, p.height);
+            x += w;
+            continue;
+        }
         bool pair = paired(k);
         // Keep the column origins fixed even as values grow from 1 to 100%.
         int w = style == 0 ? (k == 0 ? 112 : k == 5 ? 122 : 76)
-                          : style == 1 ? (k == 0 ? 102 : k == 3 ? 76 : k == 5 ? 68 : 76)
+                          : style == 1 ? (k == 0 ? 102 : k == 5 ? 68 : 76)
                                        : (k == 0 ? 66 : k == 5 ? 116 : 74);
-        bool aligned = style == 1 && k == 3 && p.count >= 2 &&
-                       p.cells[p.count-2].kind == 1 && p.cells[p.count-1].kind == 2 &&
-                       p.cells[p.count-2].x == p.cells[p.count-1].x;
-        if (aligned) w = 52;
         if (x + w + 4 > room)
         {
             if (!n && room >= 76)
@@ -259,7 +302,6 @@ Plan arrange(const Gap &g, int style)
             p.add(k, x, 0, w, half, pair ? 1 : 0);
             int lower = pair ? k : order[(offset + ++n) % amount];
             p.add(lower, x, half, w, p.height - half, pair ? 2 : 0);
-            if (aligned) p.cells[p.count-1].alignedTemp = p.cells[p.count-2].alignedTemp = true;
         }
         else
             p.add(k, x, 0, w, p.height);
@@ -300,7 +342,7 @@ W compactCount(U v)
     else swprintf_s(buf, L"%.1fM", v / 1000000.);
     return buf;
 }
-Value reading(int k, Theme t)
+Value reading(int k, Theme t, int part = 0)
 {
     const auto &s = sensors::latest;
     Value v;
@@ -324,12 +366,16 @@ Value reading(int k, Theme t)
     }
     else if (k == 3)
     {
-        int temp = s.cpuTemp < 0 && (visible.style != 1 || space.vertical) ? s.gpuTemp : s.cpuTemp;
-        v.caption = s.cpuTemp >= 0 ? L"CPU" : s.gpuTemp >= 0 ? L"GPU" : L"温度";
+        bool gpu = (part ? part : cfg.taskTemperature) == 2;
+        int temp = gpu ? s.gpuTemp : s.cpuTemp;
+        v.caption = gpu ? L"GPU" : L"CPU";
         v.value = temp < 0 ? L"—" : to_wstring(temp) + L"°";
-        auto format = [](int n) { return n < 0 ? W(L"—") : to_wstring(n) + L"°C"; };
-        v.secondary = format(s.gpuTemp);
-        v.detail = L"CPU " + format(s.cpuTemp) + L"    GPU " + v.secondary;
+        if (!part)
+        {
+            auto format = [](int n) { return n < 0 ? W(L"—") : to_wstring(n) + L"°C"; };
+            v.detail = cfg.taskTemperature ? v.caption + L" " + format(temp)
+                                          : L"CPU " + format(s.cpuTemp) + L"    GPU " + format(s.gpuTemp);
+        }
         v.fill = temp;
         bool onDark = t.bg < 0x808080;
         v.ink = temp >= 85 ? (onDark ? 0xFF9B75 : 0xBB4317) : (onDark ? 0xFFCA77 : 0xA45900);
@@ -483,23 +529,24 @@ void clearLight()
 void drawSlot(Rail &p, const Slot &c)
 {
     const int k=c.kind, x=c.x, y=c.y, w=c.w, h=c.h;
-    auto v=reading(k,p.t);
+    auto v=reading(k,p.t,c.part);
     bool darkInk=p.t.bg < 0x808080;
     DWORD ink=Widget::mix(p.t.muted,v.ink, k==0?220:136);
     if (k==3)
     {
-        int temp=c.part==2 ? sensors::latest.gpuTemp : v.fill;
+        int temp=v.fill;
         ink=temp>=90 ? (darkInk?0xFF9785:0xC23425) : temp>=80 ? (darkInk?0xFFCA77:0xAB5300) : p.t.muted;
     }
     if (highlight[k]>0 || pressed==k)
         p.rect(x+1,y+1,w-2,h-2,5,p.t.fg,pressed==k?44:int(24*highlight[k]));
-    if (space.vertical)
+    if (space.vertical || (k==3 && w<44))
     {
-        p.text(labels[k],x,y+1,w,19,3,ink,DT_CENTER);
-        p.text(v.value,x,y+20,w,21,0,p.t.fg,DT_CENTER);
+        int half = h / 2;
+        p.text(k == 3 ? v.caption : W(labels[k]),x,y,w,half,h < 44 ? 5 : 3,ink,DT_CENTER);
+        p.text(v.value,x,y+half,w,h-half,h < 44 ? 5 : 0,p.t.fg,DT_CENTER);
         return;
     }
-    bool gauge=visible.style==2;
+    bool gauge=visible.style==2 && h==visible.height;
     if (gauge && k!=5)
     {
         int length=w-16, row=y+h-6;
@@ -525,9 +572,9 @@ void drawSlot(Rail &p, const Slot &c)
         }
         return;
     }
-    W title=k==0?L"↓":k==3?(c.part?(c.part==1?L"CPU":L"GPU"):L"温度"):v.caption;
-    W value=k==0?v.secondary:k==3 && c.part==2?v.secondary:v.value;
-    if (k==3 && c.part==1 && v.fill>=0) value+=L"C";
+    W title=k==0?L"↓":v.caption;
+    W value=k==0?v.secondary:v.value;
+    if (k==3 && visible.style==1 && (w>=74 || c.alignedTemp) && v.fill>=0) value+=L"C";
     if (c.alignedTemp)
     {
         p.text(value,x,y,w,h,0,ink,DT_CENTER);
@@ -540,7 +587,7 @@ void drawSlot(Rail &p, const Slot &c)
         return;
     }
     int field=k==0?13:25, line=gauge?h-6:h;
-    p.text(title,x+7,y,field,line,k==3 && !c.part?3:1,ink,DT_CENTER);
+    p.text(title,x+7,y,field,line,1,ink,DT_CENTER);
     p.text(value,x+7+field+4,y,w-field-13,line,gauge || (k==3 && c.part)?1:0,
            k==3 && ink!=p.t.muted?ink:p.t.fg);
 }
@@ -999,6 +1046,8 @@ void command(int id)
         save(L"TaskOrder", moveFirst(id - 31));
     else if (id == 37)
         save(L"TaskOrder", 123456);
+    else if (id >= 38 && id <= 40)
+        save(L"TaskTemperature", id - 38);
     else if (id == 30)
         save(L"TaskHideFullscreen", !cfg.taskHide);
     else
@@ -1019,6 +1068,13 @@ void appendMenu(HMENU parent)
     {
         UINT flags = cfg.taskItems & (1 << i) ? MF_CHECKED : 0;
         AppendMenuW(m, flags | (cfg.taskItems == (1 << i) ? MF_GRAYED : 0), 24 + i, labels[i]);
+    }
+    if (HMENU temperature = CreatePopupMenu())
+    {
+        const wchar_t *choices[] = { L"CPU 与 GPU", L"仅 CPU", L"仅 GPU" };
+        for (int i = 0; i < 3; ++i)
+            AppendMenuW(temperature, i == cfg.taskTemperature ? MF_CHECKED : 0, 38 + i, choices[i]);
+        AppendMenuW(m, MF_POPUP | ((cfg.taskItems & 8) ? 0 : MF_GRAYED), (UINT_PTR)temperature, L"温度显示");
     }
     HMENU sortMenu = CreatePopupMenu();
     if (sortMenu)

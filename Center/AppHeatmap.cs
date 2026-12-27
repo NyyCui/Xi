@@ -46,7 +46,7 @@ public partial class App
     {
         if (Opt("Keys",1) == 0 || Opt("Apps",1) == 0) return "需在设置中开启键盘次数和前台应用记录。";
         if (Opt("Heat") == 0) return "先在「键鼠统计」打开按键热力图，再开启按应用记录。";
-        if (Opt("AppHeat") == 0) return "在「键鼠统计」打开「按应用记录键位」，即可从现在开始统计。";
+        if (Opt("AppHeat") == 0) return "请在键鼠统计中开启「按应用记录键位」。";
         return "";
     }
 
@@ -96,7 +96,7 @@ public partial class App
                 else
                 {
                     details.Child = HeatmapNote(hint.Length > 0 ? hint :
-                        "这段时间没有该应用的键位记录。选择其他日期，或输入后刷新统计。",Sub);
+                        "这段时间没有该应用的键位记录。",Sub);
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -136,7 +136,7 @@ public partial class App
         };
         var caption = Col(2);
         caption.Children.Add(Text("按应用记录键位",14,true));
-        caption.Children.Add(explanation);
+        if (!allowed) caption.Children.Add(explanation);
         body.Children.Add(Pair(caption,byApp));
 
         var candidates = apps.Where(a => a.Keys > 0 && a.Product != SoftwareCatalog.Unknown)

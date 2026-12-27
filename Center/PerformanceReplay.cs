@@ -25,7 +25,7 @@ public partial class App
         return job;
     }
 
-    const string ReplayHelp = "每 5 分钟记录 CPU、内存和进程读写，高负载时增加采样。保留近 30 天，最多 50 万条进程记录。";
+    const string ReplayHelp = "每 5 分钟采样，高负载时更频繁。最多保留 30 天、50 万条进程记录。";
     UIElement ReplayPanel()
     {
         bool appsOn = Opt("Apps",1) != 0;
@@ -37,9 +37,9 @@ public partial class App
         var note = HeatmapNote("", Sub);
         void Explain()
         {
-            note.Text = !appsOn ? "请先在设置中开启「记录前台应用与进程」。" :
-                toggle.IsOn ? "点选日曲线中的小时，展开有快照的分钟查看应用排行。" :
-                "开启后在本机记录进程名称、路径、CPU、内存和读写量。" + ReplayHelp;
+            note.Text = !appsOn ? "先在设置中开启「前台应用与进程」。" :
+                toggle.IsOn ? "点选日曲线，查看当时的应用排行。" :
+                "本机保存进程名称、路径及资源占用。";
         }
         Explain();
         toggle.Toggled += (_,_) =>
@@ -53,6 +53,8 @@ public partial class App
         var label = Col(2);
         label.Children.Add(Text("性能回溯",15,true));
         label.Children.Add(note);
+        ToolTipService.SetToolTip(label,ReplayHelp);
+        AutomationProperties.SetHelpText(toggle,ReplayHelp);
         var title = Leading(Icon("\uE81C",19,Accent),label);
         return tiny ? Panel("",title,Pair(link,toggle)) : Panel("",Pair(title,Row(link,toggle)));
     }
@@ -70,12 +72,12 @@ public partial class App
             if (closed || moving || revision != version || openDialog != null) return;
             if (points.Count == 0)
             {
-                Info("性能回溯", HeatmapNote("所选时段还没有进程快照。开启回溯后，首次采样需要一点时间。", Sub));
+                Info("性能回溯", HeatmapNote("所选时段暂无快照。", Sub));
                 return;
             }
             Info("性能回溯", ReplayView(points, false, true), "\uE81C");
         }
-        catch (Exception) { if (!closed && !moving && revision == version) Info("性能回溯",Text("暂时无法读取快照，请稍后重试。")); }
+        catch (Exception) { if (!closed && !moving && revision == version) Info("性能回溯",Text("快照读取失败，请稍后重试。")); }
         finally { replayPending = false; }
     }
 
@@ -114,6 +116,7 @@ public partial class App
         {
             var slot = i;
             buttons[i].MinWidth = 0;
+            if (slot >= 2) ToolTipService.SetToolTip(buttons[i],"进程 I/O 包含文件、网络和设备读写。");
             buttons[i].Padding = new Thickness(9,4,9,5);
             buttons[i].Click += (_,_) => { preference = slot; Render(); };
         }
@@ -130,12 +133,12 @@ public partial class App
             for(int i=0;i<buttons.Length;i++)
                 buttons[i].Style = (Style)Resources[metric == i ? "AccentButtonStyle" : "DefaultButtonStyle"];
             string span = $"{selected.SpanMs / 1000d:0.#} 秒";
-            caption.Text = metric > 1 ? $"采样前 {span}内的进程 I/O，包含文件、网络和设备读写。" :
-                $"CPU 为前 {span}的平均占用，内存为采样时的工作集。" +
-                (rows is {Count: > 0} && !io ? "这份快照没有读写数据。" : "");
+            caption.Text = metric > 1 ? $"采样前 {span}的进程读写量" :
+                $"CPU 取前 {span}均值  ·  内存取采样时工作集" +
+                (rows is {Count: > 0} && !io ? "  ·  无读写数据" : "");
             if (rows == null) return;
             ranks.Children.Clear();
-            if (rows.Count == 0) { ranks.Children.Add(Empty("这份快照已过期或已被清理。")); return; }
+            if (rows.Count == 0) { ranks.Children.Add(Empty("快照已过期或已清理。")); return; }
             double Score(ReplayGroup g) => metric switch { 1=>g.Ram,2=>g.ReadBytes??0,3=>g.WrittenBytes??0,_=>g.Cpu };
             var sorted = rows.OrderByDescending(Score).ToList();
             double max = metric == 0 ? 100 : Score(sorted[0]);
@@ -289,9 +292,9 @@ public partial class App
         if (recorded > 0) filter.Items.Add("仅有快照");
         filter.SelectedIndex = 0;
         AutomationProperties.SetName(filter,"分钟明细排序和筛选");
-        var hint = recorded > 0 ? $"{minutes.Count} 分钟中有 {recorded} 分钟可展开查看应用排行" :
-            Opt("Replay") == 0 || Opt("Apps",1) == 0 ? "本小时没有应用快照，可在资源监控页开启性能回溯。" :
-            "本小时没有对应的应用快照。";
+        var hint = recorded > 0 ? $"已采样 {minutes.Count} 分钟  ·  {recorded} 分钟有快照" :
+            Opt("Replay") == 0 || Opt("Apps",1) == 0 ? "暂无快照。可在「资源监控」开启性能回溯。" :
+            "此时段暂无快照";
         body.Children.Add(Pair(HeatmapNote(hint,Sub),filter));
         body.Children.Add(list);
         void Populate()
@@ -313,7 +316,7 @@ public partial class App
                 var left = has ? Row(name,Text($"{shots.Length} 份快照",11,true,Accent)) : Row(name);
                 row.Children.Add(Pair(left,Text($"平均 {sample.Mean:F1}%",13,true,ink)));
                 row.Children.Add(Meter(sample.Mean / 100,ink,3));
-                row.Children.Add(HeatmapNote($"峰值 {sample.Peak}% · {Local(sample.At):HH:mm:ss}     最低 {sample.Low}%     采样 {sample.Count} 次",Sub));
+                row.Children.Add(HeatmapNote($"峰值 {sample.Peak}%（{Local(sample.At):HH:mm:ss}）  最低 {sample.Low}%  ·  {sample.Count} 次采样",Sub));
                 if (has) return Disclosure(row,label+" 应用排行",() => ReplayView(shots,memory));
                 row.Margin = new Thickness(6,7,30,7);
                 return row;

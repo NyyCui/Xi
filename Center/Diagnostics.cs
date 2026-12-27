@@ -126,7 +126,7 @@ public partial class App
         long interruptions = perf.Disconnects;
         var p = Col();
         if (s==null)
-            p.Children.Add(HeatmapNote("此时段没有网卡采样。断开记录 " + interruptions + " 次。",Sub));
+            p.Children.Add(HeatmapNote($"无网卡采样  ·  断开 {interruptions} 次",Sub));
         else
         {
             p.Children.Add(Kv("网卡连接时长 / 断开", Time(s[0]) + " / " + interruptions + " 次"));
@@ -151,6 +151,6 @@ public partial class App
         var order = rows.Keys.Union(last.Keys).OrderByDescending(k => rows.GetValueOrDefault(k) - last.GetValueOrDefault(k)).Take(20);
         var items = order.Select(k => Kv(k, Size(rows.GetValueOrDefault(k)) + (last.Count == 0 ? "" : "　变化 " + Size(rows.GetValueOrDefault(k) - last.GetValueOrDefault(k))))).ToArray();
         File.WriteAllText(file, JsonSerializer.Serialize(rows, ScanJsonContext.Default.Scan));
-        Add(Panel(last.Count == 0 ? "目录占用 · 已保存首次对照" : "目录增长 · 与上次手动扫描比较", items));
+        Add(Panel(last.Count == 0 ? "目录占用 · 首次扫描" : "目录变化 · 较上次扫描", items));
     }
 }

@@ -22,7 +22,7 @@ public partial class App
             var report = Battery.AggregateBattery.GetReport();
             var state = report.Status;
             if (state == BatteryStatus.NotPresent)
-                Add(Panel("供电状态", HeatmapNote("Windows 未报告可用电池。仍可查看已保存的供电记录。",Sub)));
+                Add(Panel("供电状态", HeatmapNote("未检测到电池。",Sub)));
             else
             {
                 var full = report.FullChargeCapacityInMilliwattHours;
@@ -45,7 +45,7 @@ public partial class App
                 summary.Children.Add(Kv("剩余容量",Capacity(left)));
                 summary.Children.Add(Kv("充放电功率",rate is int mw ? $"{mw / 1000d:+0.00;-0.00;0} W" : "—"));
                 summary.Children.Add(Kv("预估剩余续航",duration));
-                summary.Children.Add(HeatmapNote(duration == "—" ? "电池放电且系统提供有效功率时显示续航估算。" : "按当前放电功率估算，实际续航会随负载变化。",Sub));
+                ToolTipService.SetToolTip(summary, "续航按当前放电功率估算。");
                 var loss = health is double ratio ? Math.Max(0,1-ratio).ToString("P1") : "—";
                 Add(Panel("",summary), Tiles(("设计容量", Capacity(design)),("满充容量",Capacity(full)),
                     ("健康度估算",health?.ToString("P1") ?? "—"),("电池损耗",loss)));
