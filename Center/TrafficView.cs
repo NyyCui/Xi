@@ -66,9 +66,9 @@ public partial class App
             Grid.SetColumn(box, column);
             metrics.Children.Add(box);
         }
-        Metric("总流量", data.Total);
-        Metric("下载", data.Down, TrafficBlue);
-        Metric("上传", data.Up, TrafficTeal);
+        Metric(Loc.T("总流量"), data.Total);
+        Metric(Loc.T("下载"), data.Down, TrafficBlue);
+        Metric(Loc.T("上传"), data.Up, TrafficTeal);
         stack.Children.Add(metrics);
         stack.Children.Add(TrafficBar(data.Down, data.Total, TrafficTeal, 6));
         return new Border
@@ -114,9 +114,9 @@ public partial class App
         var grid = new Grid { ColumnSpacing = slim ? 8 : 14 };
         grid.ColumnDefinitions.Add(new());
         var app = item?.App;
-        string down = item == null ? "下载" : BytesLabel(item.Down);
-        string up = item == null ? "上传" : BytesLabel(item.Up);
-        string sum = item == null ? "总流量" : BytesLabel(item.Total);
+        string down = item == null ? Loc.T("下载") : BytesLabel(item.Down);
+        string up = item == null ? Loc.T("上传") : BytesLabel(item.Up);
+        string sum = item == null ? Loc.T("总流量") : BytesLabel(item.Total);
         string percent = item == null ? "" : item.Total / total < .001m ? "<0.1%" : $"{item.Total * 100 / total:0.#}%";
         void Amount(string value, bool strong)
         {
@@ -127,7 +127,7 @@ public partial class App
             Grid.SetColumn(label, column);
             grid.Children.Add(label);
         }
-        if (item == null) grid.Children.Add(Text("应用及占比", 12, false, Sub));
+        if (item == null) grid.Children.Add(Text(Loc.T("应用及占比"), 12, false, Sub));
         else
         {
             var detail = Col(2);
@@ -144,14 +144,14 @@ public partial class App
             {
                 var line = Col(4);
                 line.Children.Add(identity);
-                var extra = Text($"下载 {down}    上传 {up}", 12, false, Sub);
+                var extra = Text((Loc.English ? $"Down {down}    Up {up}" : $"下载 {down}    上传 {up}"), 12, false, Sub);
                 extra.TextWrapping = TextWrapping.Wrap;
                 extra.Margin = new Thickness(tiny ? 0 : 43, 0, 0, 0);
                 line.Children.Add(extra);
                 grid.Children.Add(line);
             }
             else grid.Children.Add(identity);
-            string description = $"{item.App.Title}，下载 {down}，上传 {up}，合计 {sum}，占比 {percent}";
+            string description = (Loc.English ? $"{item.App.Title}, downloaded {down}, uploaded {up}, total {sum}, share {percent}" : $"{item.App.Title}，下载 {down}，上传 {up}，合计 {sum}，占比 {percent}");
             ToolTipService.SetToolTip(grid, description);
             AutomationProperties.SetName(grid, description);
         }
@@ -164,12 +164,17 @@ public partial class App
         };
     }
 
-    UIElement TrafficBody(TrafficReport data, double width)
+    static IReadOnlyList<TrafficRow> TrafficRanking(TrafficReport report,int order)
+        => order == 0 ? report.Rows : report.Rows
+            .OrderByDescending(x=>order==1 ? x.Down : x.Up).ThenByDescending(x=>x.Total)
+            .ThenBy(x=>x.App.Title).ToArray();
+
+    UIElement TrafficBody(TrafficReport data, double width, bool inline = false)
     {
         bool slim = width < 546, tiny = width < 392;
-        int gap = slim ? 16 : 23;
+        int gap = inline ? 0 : slim ? 16 : 23;
         var body = Col(0);
-        body.Margin = new Thickness(gap, 0, gap, 12);
+        body.Margin = new Thickness(gap, 0, gap, inline ? 0 : 12);
         if (data.Notice is { } notice)
         {
             var message = Text(notice, 14, false, Sub);
@@ -180,28 +185,34 @@ public partial class App
         if (!tiny) body.Children.Add(TrafficSummary(data, slim));
         else
         {
-            body.Children.Add(Panel("", Kv("总流量", BytesLabel(data.Total)), Kv("下载", BytesLabel(data.Down)),
-                Kv("上传", BytesLabel(data.Up)), TrafficBar(data.Down, data.Total, TrafficTeal, 5)));
+            body.Children.Add(Panel("", Kv(Loc.T("总流量"), BytesLabel(data.Total)), Kv(Loc.T("下载"), BytesLabel(data.Down)),
+                Kv(Loc.T("上传"), BytesLabel(data.Up)), TrafficBar(data.Down, data.Total, TrafficTeal, 5)));
         }
-        body.Children.Add(TrafficLine(null, data.Total, slim, tiny));
-        int shown = 0;
-        void More()
+        var ordering = new ComboBox
         {
-            int stop = Math.Min(shown + 20, data.Rows.Count);
-            while (shown < stop) body.Children.Add(TrafficLine(data.Rows[shown++], data.Total, slim, tiny));
-            if (shown < data.Rows.Count)
-            {
-                var next = Btn($"显示更多（剩余 {data.Rows.Count - shown} 项）", () =>
-                {
-                    body.Children.RemoveAt(body.Children.Count - 1);
-                    More();
-                });
-                next.HorizontalAlignment = HorizontalAlignment.Center;
-                next.Margin = new Thickness(0, 10, 0, 0);
-                body.Children.Add(next);
-            }
+            ItemsSource = Loc.English ? new[] { "By total", "By download", "By upload" } :
+                new[] { "按总量", "按下载", "按上传" },
+            SelectedIndex = trafficOrder, MinWidth = tiny ? 100 : 125
+        };
+        AutomationProperties.SetName(ordering, Loc.English ? "Sort app usage" : "应用流量排序");
+        var order = Pair(Text(Loc.English ? "Top apps" : "应用排行",15,true),ordering);
+        order.Margin = new Thickness(0,14,0,0);
+        body.Children.Add(order);
+        body.Children.Add(TrafficLine(null, data.Total, slim, tiny));
+        var results = new Border();
+        void Sort()
+        {
+            var rows = TrafficRanking(data, trafficOrder);
+            results.Child = Batch(rows,20,(row,_)=>TrafficLine(row,data.Total,slim,tiny));
         }
-        More();
+        ordering.SelectionChanged += (_,_) =>
+        {
+            if (ordering.SelectedIndex < 0 || ordering.SelectedIndex == trafficOrder) return;
+            trafficOrder = ordering.SelectedIndex;
+            Sort();
+        };
+        Sort();
+        body.Children.Add(results);
         return body;
     }
 }

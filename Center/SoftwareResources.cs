@@ -70,16 +70,16 @@ public partial class App
             if (closed || moving || revision != version) return;
             var mem = Windows.System.MemoryManager.GetAppMemoryReport();
             target.Children.Clear();
-            target.Children.Add(Panel("当前系统", Kv("逻辑处理器", Environment.ProcessorCount.ToString()),
-                Kv("进程 / 线程 / 句柄", $"{sample.Count} / {sample.Threads} / {sample.Handles}"),
-                Kv("统计中心私有提交", Size((long)mem.PrivateCommitUsage))));
-            target.Children.Add(Panel("当前工作集排行", ResourceRanking(sample.Groups)));
+            target.Children.Add(Panel(Loc.T("当前系统"), Kv(Loc.T("逻辑处理器"), Environment.ProcessorCount.ToString()),
+                Kv(Loc.T("进程 / 线程 / 句柄"), $"{sample.Count} / {sample.Threads} / {sample.Handles}"),
+                Kv(Loc.T("统计中心私有提交"), Size((long)mem.PrivateCommitUsage))));
+            target.Children.Add(Panel(Loc.T("当前工作集排行"), ResourceRanking(sample.Groups)));
         }
         catch (Exception)
         {
             if (closed || revision != version) return;
             target.Children.Clear();
-            target.Children.Add(Empty("无法获取当前进程，请刷新重试。"));
+            target.Children.Add(Empty(Loc.T("无法获取当前进程，请刷新重试。")));
         }
     }
 
@@ -90,7 +90,7 @@ public partial class App
         {
             var busy = group.Members[0].Image;
             int count = group.Members.Length;
-            string suffix = group.Members.All(x => x.Image.Pid > 0) ? " 个进程" : " 项记录";
+            string suffix = group.Members.All(x => x.Image.Pid > 0) ? Loc.T(" 个进程") : Loc.T(" 项记录");
             string subtitle = count == 1 ? busy.Label : $"{busy.Exe}  ·  {count}{suffix}";
             var header = SoftwareLine(group.Product, subtitle, Size(group.Ram));
             return Disclosure(header, group.Product.Title + " · " + Size(group.Ram), () => ResourceMembers(group));
@@ -99,8 +99,8 @@ public partial class App
     UIElement ResourceMembers(ResourceGroup group)
     {
         var body = Col(8);
-        body.Children.Add(Kv("累计 CPU 时间", Time(group.Cpu)));
-        body.Children.Add(Kv("累计读取 / 写入", Size(group.Read) + " / " + Size(group.Written)));
+        body.Children.Add(Kv(Loc.T("累计 CPU 时间"), Time(group.Cpu)));
+        body.Children.Add(Kv(Loc.T("累计读取 / 写入"), Size(group.Read) + " / " + Size(group.Written)));
         body.Children.Add(Batch(group.Members, 10, (r, index) =>
         {
             var item = Col(3);
@@ -108,7 +108,7 @@ public partial class App
             name.TextWrapping = TextWrapping.Wrap;
             if (r.Image.Software.Path is { } path) ToolTipService.SetToolTip(name, path);
             item.Children.Add(Pair(name, Text(Size(r.Ram), 13, true)));
-            var io = Text($"CPU {Time(r.Cpu)}  ·  读 {Size(r.Read)}  ·  写 {Size(r.Written)}", 12, false, Sub);
+            var io = Text((Loc.English ? $"CPU {Time(r.Cpu)}  ·  Read {Size(r.Read)}  ·  Written {Size(r.Written)}" : $"CPU {Time(r.Cpu)}  ·  读 {Size(r.Read)}  ·  写 {Size(r.Written)}"), 12, false, Sub);
             io.TextWrapping = TextWrapping.Wrap;
             item.Children.Add(io);
             return DialogListRow(item,index,6);

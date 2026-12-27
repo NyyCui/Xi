@@ -15,7 +15,10 @@ internal sealed class HeatmapData
         ["方向键", "功能键", "小键盘", "其他"]
     ];
     static string[] Letters(string row) => row.Select(c => c.ToString()).ToArray();
-    internal readonly record struct Cap(string Name, int Code, double Units = 1);
+    internal readonly record struct Cap(string Name, int Code, double Units = 1)
+    {
+        internal string Label => !Loc.English ? Name : Code is >= 96 and <= 105 ? $"Num {Code-96}" : Loc.T(Name);
+    }
     static IEnumerable<Cap> Keys(string letters) => letters.Select(c => new Cap(c.ToString(), c));
     internal static readonly Cap[][] Layout =
     [
@@ -86,9 +89,9 @@ internal sealed class HeatmapData
 
     internal string Status(bool keyboard, bool enabled, bool past)
     {
-        if (!keyboard) return Total == 0 ? "键盘次数已关闭，热力图暂停记录" : "键盘次数已关闭，仅显示已有记录";
-        if (!enabled) return Total == 0 ? "按键热力图未开启" : "热力图已关闭，仅显示已有记录";
-        if (Total > 0) return $"本期已记录 {Total:N0} 次";
-        return past ? "所选时段没有键位记录" : "热力图已开启，等待新的按键";
+        if (!keyboard) return Total == 0 ? Loc.T("键盘次数已关闭，热力图暂停记录") : Loc.T("键盘次数已关闭，仅显示已有记录");
+        if (!enabled) return Total == 0 ? Loc.T("按键热力图未开启") : Loc.T("热力图已关闭，仅显示已有记录");
+        if (Total > 0) return (Loc.English ? Loc.Count(Total,"keystroke","keystrokes") : $"本期已记录 {Total:N0} 次");
+        return past ? Loc.T("所选时段没有键位记录") : Loc.T("热力图已开启，等待新的按键");
     }
 }

@@ -1,5 +1,47 @@
 # 更新记录
 
+## v1.5.0
+
+### 简体中文
+
+- 应用排行可以按时长、按键、点击、切入次数或最长连续使用排序。选中软件，看看和上期比多用了多久，再跳到它的时间轴。
+- 总览里的专注估算可以点开了。工作类应用之间切换会接着算，短暂切出去的时间会扣掉。默认门槛为 30 分钟，可自行调整。
+- 时间分析新增每日时间轴和跨天活动热力图。可筛选单个软件或专注时段，查看各段实际用时。
+- 网络流量把下载和上传放在同一张图里。点选小时查看分钟明细，也能查应用流量、设置月额度或做即时诊断。
+- 从 v1.3.0 升级还会获得中英文切换、可折叠侧栏、更多 CPU 温度来源，以及任务栏和统计写入修复。
+
+### English
+
+- Rank apps by time, keys, clicks, switches or longest session. Select one to compare periods and jump to its timeline.
+- Open a focus session from Overview. Switching between work apps keeps it going. Short breaks are deducted. The default threshold is 30 minutes.
+- Explore the daily timeline and hourly heatmaps across days. Filter by app or focus session to see exactly which apps contributed.
+- Compare downloads and uploads on one chart. Drill into an hour, review app traffic, set a monthly budget or run diagnostics.
+- Upgrading from v1.3.0 also brings English and Chinese UI, a collapsible sidebar, more CPU temperature sources, and fixes for taskbar and data storage.
+
+## v1.4.0 · 本地开发版 / Local build
+
+### 简体中文
+
+- 在「设置 → 常规 → 语言」切换中英文。统计中心、托盘、桌面组件和任务栏会一起切换。
+- 点左上角的菜单按钮，把侧栏收成一列图标。下次打开统计中心会保留这个选择。
+- 任务栏用温度计区分温度和使用率，滚轮不再改变指标顺序。
+- 任务栏、实时监控和温度历史自动查找 CPU 温度。部分 AMD 电脑可直接读取驱动，部分惠普和戴尔机型可使用已有的厂商传感器。
+- 「检测温度」分别显示 CPU、GPU 的读数和来源。新增 Core Temp、AIDA64 和两种 Hardware Monitor，手动读取时也会检查独显。
+- 最小化统计中心会暂停实时采样。恢复窗口后，网速和磁盘读写从新的采样间隔开始计算。
+- 修复数据库写入中断后重试可能重复计数的问题。跨年导出可复用每日汇总。
+- 目录扫描按变化大小排列，腾出空间最多的文件夹也能一眼看到。
+
+### English
+
+- Change the language in **Settings → General → Language**. The tray, desktop widget and taskbar switch with the statistics window.
+- Collapse the sidebar to icons. Xi remembers your choice the next time you open the window.
+- A thermometer marks temperatures on the taskbar. Scrolling keeps your metrics in place.
+- The taskbar, live monitor and temperature history now detect CPU sensors automatically, including supported AMD drivers and HP and Dell sensor interfaces.
+- See the source of each CPU and GPU temperature. Xi can now read Core Temp, AIDA64, LibreHardwareMonitor and Open Hardware Monitor, and check additional GPUs on demand.
+- Minimizing the window pauses live sampling. Network and disk speeds use a fresh interval when you return.
+- Fixed double counting after an interrupted database write. Multi-year CSV exports can reuse daily totals.
+- Folder scans rank changes by size, so you can see where you freed up the most space.
+
 ## v1.3.0
 
 - 「资源监控」可切换历史趋势和实时监控。对照过去 60 秒的 CPU、内存、GPU、磁盘和网速曲线，按占用或读写量找出最忙的应用。

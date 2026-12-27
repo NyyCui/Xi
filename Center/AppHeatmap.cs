@@ -44,9 +44,9 @@ public partial class App
 
     string AppHeatHint()
     {
-        if (Opt("Keys",1) == 0 || Opt("Apps",1) == 0) return "需在设置中开启键盘次数和前台应用记录。";
-        if (Opt("Heat") == 0) return "先在「键鼠统计」打开按键热力图，再开启按应用记录。";
-        if (Opt("AppHeat") == 0) return "请在键鼠统计中开启「按应用记录键位」。";
+        if (Opt("Keys",1) == 0 || Opt("Apps",1) == 0) return Loc.T("需在设置中开启键盘次数和前台应用记录。");
+        if (Opt("Heat") == 0) return Loc.T("先在「键鼠统计」打开按键热力图，再开启按应用记录。");
+        if (Opt("AppHeat") == 0) return Loc.T("请在键鼠统计中开启「按应用记录键位」。");
         return "";
     }
 
@@ -55,7 +55,7 @@ public partial class App
         var panel = Col(10);
         var title = Text(app.Product.Title,14,true);
         var amount = Text("",13,true,Accent);
-        panel.Children.Add(Pair(detail ? Text("本期键位统计",14,true) : Leading(SoftwareIcon(app.Product.Path,app.Product.Title,24,true),title),amount));
+        panel.Children.Add(Pair(detail ? Text(Loc.T("本期键位统计"),14,true) : Leading(SoftwareIcon(app.Product.Path,app.Product.Title,24,true),title),amount));
         var details = new Border();
         panel.Children.Add(details);
         string hint = AppHeatHint();
@@ -71,10 +71,10 @@ public partial class App
             {
                 var read = DetailQuery(db => ReadAppKeys(db,app,HeatmapData.Day(from),HeatmapData.Day(to),token));
                 if (await Task.WhenAny(read,Task.Delay(200)) != read && !token.IsCancellationRequested && !closed)
-                    amount.Text = "读取中…";
+                    amount.Text = Loc.T("读取中…");
                 var data = await read;
                 if (closed || moving || token.IsCancellationRequested || !panel.IsLoaded) return;
-                amount.Text = data.Total > 0 ? $"{data.Total:N0} 次" : "";
+                amount.Text = data.Total > 0 ? (Loc.English ? Loc.Count(data.Total,"press","presses") : $"{data.Total:N0} 次") : "";
                 if (data.Total > 0)
                 {
                     var body = Col(8);
@@ -83,20 +83,20 @@ public partial class App
                         .Where(cap => data[cap.Code]>0).OrderByDescending(cap => data[cap.Code]).Take(4)
                         .Select(cap => {
                             var info = Col(3);
-                            info.Children.Add(Text(cap.Name,12,false,Sub));
-                            info.Children.Add(Text($"{data[cap.Code]:N0} 次",14,true));
+                            info.Children.Add(Text(cap.Label,12,false,Sub));
+                            info.Children.Add(Text((Loc.English ? Loc.Count(data[cap.Code],"press","presses") : $"{data[cap.Code]:N0} 次"),14,true));
                             return (UIElement)new Border { Child=info, CornerRadius=new CornerRadius(8),
                                 Background=Brush(Dark ? "26344B" : "F1F6FD"), Padding=new Thickness(12,7,10,8) };
                         }).ToArray();
                     if (frequent.Length>0) body.Children.Add(Columns(frequent, Math.Min(tiny ? 2 : 4,frequent.Length),true));
                     if (hint.Length > 0 || app.Keys != data.Total)
-                        body.Children.Add(HeatmapNote("这里只统计按应用记录开启期间的键位。",Sub));
+                        body.Children.Add(HeatmapNote(Loc.T("这里只统计按应用记录开启期间的键位。"),Sub));
                     details.Child = body;
                 }
                 else
                 {
                     details.Child = HeatmapNote(hint.Length > 0 ? hint :
-                        "这段时间没有该应用的键位记录。",Sub);
+                        Loc.T("这段时间没有该应用的键位记录。"),Sub);
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -104,7 +104,7 @@ public partial class App
             {
                 if (closed || moving || token.IsCancellationRequested || !panel.IsLoaded) return;
                 amount.Text = "";
-                details.Child = Pair(HeatmapNote("暂时无法读取应用键位。",Sub),Btn("重试",Load));
+                details.Child = Pair(HeatmapNote(Loc.T("暂时无法读取应用键位。"),Sub),Btn(Loc.T("重试"),Load));
             }
             finally { if (lifetime == request) lifetime = null; }
         }
@@ -119,12 +119,12 @@ public partial class App
         bool allowed = keyboard && enabled && Opt("Apps",1) != 0;
         var byApp = new ToggleSwitch {
             IsOn = Opt("AppHeat") != 0, IsEnabled = allowed || Opt("AppHeat") != 0,
-            OnContent = "开", OffContent = "关", MinWidth = 84
+            OnContent = Loc.T("开"), OffContent = Loc.T("关"), MinWidth = 84
         };
-        AutomationProperties.SetName(byApp,"按应用记录键位");
+        AutomationProperties.SetName(byApp,Loc.T("按应用记录键位"));
         var explanation = HeatmapNote("",Sub);
-        void Explain() => explanation.Text = allowed ? "只按天保存每个前台应用的键位次数。" :
-            "需同时开启键盘次数、按键热力图和前台应用记录。";
+        void Explain() => explanation.Text = allowed ? Loc.T("只按天保存每个前台应用的键位次数。") :
+            Loc.T("需同时开启键盘次数、按键热力图和前台应用记录。");
         Explain();
         byApp.Toggled += (_,_) =>
         {
@@ -135,7 +135,7 @@ public partial class App
             Refresh();
         };
         var caption = Col(2);
-        caption.Children.Add(Text("按应用记录键位",14,true));
+        caption.Children.Add(Text(Loc.T("按应用记录键位"),14,true));
         if (!allowed) caption.Children.Add(explanation);
         body.Children.Add(Pair(caption,byApp));
 
@@ -144,11 +144,11 @@ public partial class App
         var view = new Border { Child = global };
         if (candidates.Count > 0 && (byApp.IsOn || HasAppKeys()))
         {
-            var labels = candidates.Select(a => a.Product.Title).Prepend("全部应用").ToArray();
+            var labels = candidates.Select(a => a.Product.Title).Prepend(Loc.T("全部应用")).ToArray();
             var picker = new ComboBox { ItemsSource = labels, MinWidth = 0, MaxWidth = 310,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 SelectedIndex = candidates.FindIndex(a => a.Product.Key == heatSelection) + 1 };
-            AutomationProperties.SetName(picker,"查看应用热力图");
+            AutomationProperties.SetName(picker,Loc.T("查看应用热力图"));
             DateTime first = start, until = end;
             void Select()
             {
@@ -160,7 +160,7 @@ public partial class App
             }
             if (picker.SelectedIndex > 0) Select();
             picker.SelectionChanged += (_,_) => Select();
-            body.Children.Add(Leading(Text("查看范围",13,false,Sub),picker));
+            body.Children.Add(Leading(Text(Loc.T("查看范围"),13,false,Sub),picker));
         }
         body.Children.Add(view);
     }

@@ -46,9 +46,25 @@ internal static class HistoryIndex
         ") ON CONFLICT(t) DO UPDATE SET " + string.Join(",",Fields.Select(f=>
             f.EndsWith("min",StringComparison.Ordinal) ? $"{f}=min({f},excluded.{f})" :
             f is "cmax" or "rmax" or "ckey" or "rkey" or "bkey" ? $"{f}=max({f},excluded.{f})" : $"{f}={f}+excluded.{f}"));
-    static string Zone => "samples3/" + TimeZoneInfo.Local.Id + "/" + TimeZoneInfo.Local.BaseUtcOffset.Ticks.ToString(CultureInfo.InvariantCulture);
+    // Use the first occurrence of a repeated wall-clock boundary. A skipped
+    // boundary belongs at the next valid minute, including half-hour jumps.
+    internal static long Boundary(DateTime value, TimeZoneInfo? zone = null)
+    {
+        zone ??= TimeZoneInfo.Local;
+        var local = DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
+        if (zone.IsInvalidTime(local))
+        {
+            local = local.Date.AddHours(local.Hour).AddMinutes(local.Minute);
+            do { local = local.AddMinutes(1); } while (zone.IsInvalidTime(local));
+        }
+        var offset = zone.IsAmbiguousTime(local) ? zone.GetAmbiguousTimeOffsets(local).Max() : zone.GetUtcOffset(local);
+        return new DateTimeOffset(local, offset).ToUnixTimeSeconds();
+    }
+
+    static string ZoneKey(TimeZoneInfo zone) => "samples3/" + zone.Id + "/" +
+        zone.BaseUtcOffset.Ticks.ToString(CultureInfo.InvariantCulture) + (zone.SupportsDaylightSavingTime ? "/dst" : "");
     const string StateSql = """
-        SELECT u,m,zone,(SELECT ifnull(max(rowid),0) FROM usage),(SELECT ifnull(max(rowid),0) FROM metrics)
+        SELECT coalesce(u,-1),coalesce(m,-1),coalesce(zone,''),(SELECT ifnull(max(rowid),0) FROM usage),(SELECT ifnull(max(rowid),0) FROM metrics)
         FROM xi_checkpoint WHERE id=1
         """;
     static (long U,long M,string Zone,long UMax,long MMax) State(SqliteConnection db)
@@ -59,14 +75,46 @@ internal static class HistoryIndex
         if (!row.Read()) throw new InvalidDataException("统计索引不可用");
         return (row.GetInt64(0),row.GetInt64(1),row.GetString(2),row.GetInt64(3),row.GetInt64(4));
     }
-    public static bool Ready(SqliteConnection db)
+    // A checkpoint alone cannot prove the derived tables survived a failed
+    // restore. Probe their schema and first row without scanning their contents.
+    static readonly string ProbeSql = string.Join(" AND ", new[] { "xi_hour", "xi_day" }
+        .Select(name => $"EXISTS(SELECT t,{string.Join(",", Fields)} FROM {name})"));
+    static bool Populated(SqliteConnection db)
+    {
+        using var q = db.CreateCommand();
+        q.CommandText = "SELECT " + ProbeSql;
+        return Convert.ToInt64(q.ExecuteScalar()) != 0;
+    }
+
+    public static bool Ready(SqliteConnection db) => CompleteUntil(db,false)==long.MaxValue;
+
+    // Called in the same read snapshot as the export. Flushing the monitor
+    // before an export often appends a few rows. Only trust days strictly
+    // before the earliest new timestamp, including out-of-order inserts.
+    internal static long CompleteUntil(SqliteConnection db, bool includePrefix=true)
     {
         try
         {
             var s=State(db);
-            return s.U==s.UMax && s.M==s.MMax && s.Zone==Zone;
+            if (s.U<0 || s.M<0 || s.U>s.UMax || s.M>s.MMax || s.Zone!=ZoneKey(TimeZoneInfo.Local)) return 0;
+            bool complete=s.U==s.UMax && s.M==s.MMax;
+            if (!complete && (!includePrefix || s.UMax-s.U>Batch || s.MMax-s.M>Batch)) return 0;
+            if (!Populated(db) && (s.U>0 || s.M>0)) return 0;
+            if (complete) return long.MaxValue;
+            // min(+t) keeps the query on the short rowid tail instead of
+            // searching the entire timestamp index for a qualifying row.
+            using var q=db.CreateCommand();
+            q.CommandText="""
+                SELECT min(stamp) FROM (
+                    SELECT min(+t) AS stamp FROM usage WHERE rowid>$u
+                    UNION ALL SELECT min(+t) FROM metrics WHERE rowid>$m
+                )
+                """;
+            q.Parameters.AddWithValue("$u",s.U);
+            q.Parameters.AddWithValue("$m",s.M);
+            return q.ExecuteScalar() is long stamp ? Boundary(DateTimeOffset.FromUnixTimeSeconds(stamp).LocalDateTime.Date) : 0;
         }
-        catch(SqliteException) { return false; }
+        catch(Exception ex) when (ex is SqliteException or InvalidDataException) { return 0; }
     }
     public static void Update(string directory, CancellationToken token)
     {
@@ -80,12 +128,14 @@ internal static class HistoryIndex
 
     public static void Build(SqliteConnection db,CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         using var command=db.CreateCommand();
         string metricFields=Metrics(Detailed(db));
-        command.CommandText="SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='xi_checkpoint') AND "+
-            "(NOT EXISTS(SELECT 1 FROM pragma_table_info('xi_hour') WHERE name='net_n') OR "+
-            "NOT EXISTS(SELECT 1 FROM pragma_table_info('xi_day') WHERE name='net_n'))";
-        if(Convert.ToInt64(command.ExecuteScalar())!=0)
+        var zone=TimeZoneInfo.Local;
+        string zoneKey=ZoneKey(zone);
+        bool populated=false;
+        try { populated=Populated(db); }
+        catch(SqliteException ex) when(ex.SqliteErrorCode==1)
         {
             token.ThrowIfCancellationRequested();
             using var upgrade=db.BeginTransaction();
@@ -104,13 +154,14 @@ internal static class HistoryIndex
             """;
         command.ExecuteNonQuery();
         var initial=State(db);
-        if (initial.Zone!=Zone || initial.U>initial.UMax || initial.M>initial.MMax)
+        if (initial.Zone!=zoneKey || initial.U<0 || initial.M<0 || initial.U>initial.UMax || initial.M>initial.MMax ||
+            (!populated && (initial.U>0 || initial.M>0)))
         {
             using var reset=db.BeginTransaction();
             using var clear=db.CreateCommand();
             clear.Transaction=reset;
             clear.CommandText="DELETE FROM xi_hour; DELETE FROM xi_day; UPDATE xi_checkpoint SET u=0,m=0,zone=$z WHERE id=1";
-            clear.Parameters.AddWithValue("$z",Zone);
+            clear.Parameters.AddWithValue("$z",zoneKey);
             clear.ExecuteNonQuery();
             reset.Commit();
         }
@@ -120,7 +171,6 @@ internal static class HistoryIndex
         long u=state.U, m=state.M;
         // Civil clock boundaries can be offset by 30/45 minutes. The common
         // UTC+integer case stores one row per elapsed hour.
-        var zone=TimeZoneInfo.Local;
         int shift=(int)zone.BaseUtcOffset.TotalSeconds % 3600;
         int step=zone.GetAdjustmentRules().Any(r=>r.DaylightDelta.Ticks%TimeSpan.TicksPerHour!=0 ||
             r.BaseUtcOffsetDelta.Ticks%TimeSpan.TicksPerHour!=0) ? 900 : 3600;
@@ -129,12 +179,24 @@ internal static class HistoryIndex
         using var advance=db.CreateCommand();
         advance.CommandText="UPDATE xi_checkpoint SET u=$a,m=$b WHERE id=1 AND u=$u AND m=$m AND zone=$z";
         foreach (string p in new[]{"$a","$b","$u","$m"}) advance.Parameters.Add(p,SqliteType.Integer);
-        advance.Parameters.AddWithValue("$z",Zone);
-        bool changed=false;
+        advance.Parameters.AddWithValue("$z",zoneKey);
+        // Row IDs need not be dense after a restore. Seek to the next real
+        // row so gaps never generate a stream of empty write transactions.
+        long BatchEnd(string table, long after, long stop)
+        {
+            if (stop-after<=Batch) return stop;
+            using var q = db.CreateCommand();
+            q.CommandText = $"SELECT rowid FROM {table} WHERE rowid>$after ORDER BY rowid LIMIT 1";
+            q.Parameters.AddWithValue("$after", after);
+            long first = Convert.ToInt64(q.ExecuteScalar());
+            if (first<=after || first>stop) throw new InvalidDataException("统计进度已变化");
+            return stop-first<Batch ? stop : first+Batch-1;
+        }
+        long processed=0;
         while (u<stopU || m<stopM)
         {
             token.ThrowIfCancellationRequested();
-            long nextU=Math.Min(u+Batch,stopU), nextM=Math.Min(m+Batch,stopM);
+            long nextU=BatchEnd("usage",u,stopU), nextM=BatchEnd("metrics",m,stopM);
             var sums=new Dictionary<long,long[]>();
             // Group on a read connection before taking any write lock.
             if (u<nextU) Gather("usage",Usage,u,nextU);
@@ -167,9 +229,10 @@ internal static class HistoryIndex
             foreach (var (stamp,values) in sums)
             {
                 token.ThrowIfCancellationRequested();
-                var date=DateTimeOffset.FromUnixTimeSeconds(stamp).LocalDateTime.Date;
+                processed+=values[0]+values[5]; // usage count + metrics count
+                var date=TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeSeconds(stamp),zone).Date;
                 Write(hour,stamp);
-                Write(day,new DateTimeOffset(date).ToUnixTimeSeconds());
+                Write(day,Boundary(date,zone));
                 void Write(SqliteCommand q,long time)
                 {
                     q.Transaction=tx;
@@ -181,9 +244,10 @@ internal static class HistoryIndex
             tx.Commit();
             u=nextU;
             m=nextM;
-            changed=true;
         }
-        if(changed && (stopU+stopM)>Batch && (initial.U+initial.M==0 || (stopU+stopM)/100000!=(initial.U+initial.M)/100000))
+        // A single restored row can have a very large rowid. Analyzing that
+        // tiny table can make SQLite favor a full scan on every future batch.
+        if(processed>Batch && (state.U+state.M==0 || (stopU+stopM)/100000!=(state.U+state.M)/100000))
         {
             command.CommandText="PRAGMA analysis_limit=200; PRAGMA optimize";
             command.ExecuteNonQuery();

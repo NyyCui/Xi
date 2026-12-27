@@ -2,7 +2,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using System.Runtime.InteropServices;
 using System.Diagnostics;
-using System.Text.Json;
 
 namespace Xi;
 
@@ -14,44 +13,82 @@ public partial class App
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern uint PdhGetFormattedCounterArray(nint c, uint format, ref uint size, out uint items, nint buffer);
     [DllImport("pdh.dll")] static extern uint PdhCloseQuery(nint q);
     [StructLayout(LayoutKind.Sequential)] struct Item { public nint name; public uint status; public double value; }
-    static IEnumerable<(string key, double value)> PerfArray(nint c)
+    // A query reads its arrays sequentially. Copy each name before reusing the
+    // scratch space, so a busy GPU or a new process needs only an occasional grow.
+    sealed class CounterBuffer : IDisposable
     {
-        if (c == 0) yield break; uint bytes = 0;
-        PdhGetFormattedCounterArray(c, 0x200, ref bytes, out _, 0);
-        if (bytes == 0 || bytes > 16000000) yield break;
-        nint ptr = Marshal.AllocHGlobal((int)bytes);
-        try
+        const uint MoreData = 0x800007D2;
+        const int Limit = 16_000_000;
+        int capacity;
+        nint buffer;
+
+        public void Dispose()
         {
-            if (PdhGetFormattedCounterArray(c, 0x200, ref bytes, out var count, ptr) != 0) yield break;
-            for (int i = 0; i < count; i++)
+            if (buffer != 0) Marshal.FreeHGlobal(buffer);
+            buffer = 0;
+            capacity = 0;
+        }
+
+        public IEnumerable<(string key, double value)> Read(nint counter, bool uncapped = false)
+        {
+            if (counter == 0) yield break;
+            // PDH_FMT_DOUBLE and, for multi-core processes, PDH_FMT_NOCAP100.
+            uint format = uncapped ? 0x8200u : 0x200u;
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                var row = Marshal.PtrToStructure<Item>(ptr + Marshal.SizeOf<Item>() * i);
-                if (row.status <= 1) yield return (Marshal.PtrToStringUni(row.name) ?? "", row.value);
+                uint bytes = (uint)capacity;
+                uint status = PdhGetFormattedCounterArray(counter, format, ref bytes, out uint count, buffer);
+                if (status == 0)
+                {
+                    int size = Marshal.SizeOf<Item>();
+                    if (count > capacity / size) yield break;
+                    for (int i = 0; i < count; i++)
+                    {
+                        var row = Marshal.PtrToStructure<Item>(buffer + size * i);
+                        if (row.name != 0 && row.status <= 1 && row.value >= 0 && double.IsFinite(row.value))
+                            yield return (Marshal.PtrToStringUni(row.name)!, row.value);
+                    }
+                    yield break;
+                }
+                if (status != MoreData || attempt == 2) yield break;
+                // Only a zero-length query reliably returns the required size.
+                if (capacity != 0)
+                {
+                    bytes = 0;
+                    if (PdhGetFormattedCounterArray(counter, format, ref bytes, out _, 0) != MoreData) yield break;
+                }
+                if (bytes <= capacity || bytes > Limit) yield break;
+                int next = Math.Min(Limit, (int)bytes + 16384);
+                var replacement = Marshal.AllocHGlobal(next);
+                Dispose();
+                (capacity, buffer) = (next, replacement);
             }
         }
-        finally { Marshal.FreeHGlobal(ptr); }
     }
     readonly record struct Reading(string Label, string Value, double? Load = null, bool Core = false);
     static Reading[] PerfSample()
     {
-        if (PdhOpenQuery(null, 0, out var q) != 0) return [new("性能计数器不可用", "")];
+        if (PdhOpenQuery(null, 0, out var q) != 0) return [new(Loc.T("性能计数器不可用"), "")];
         try
         {
             var counters = new[] { @"\GPU Engine(*)\Utilization Percentage", @"\GPU Adapter Memory(*)\Dedicated Usage", @"\Processor(*)\% Processor Time", @"\PhysicalDisk(*)\Avg. Disk sec/Transfer" };
             var ids = counters.Select(k => PdhAddEnglishCounter(q, k, 0, out var c) == 0 ? c : 0).ToArray();
-            PdhCollectQueryData(q); Thread.Sleep(700); PdhCollectQueryData(q);
+            if (PdhCollectQueryData(q) != 0) return [new(Loc.T("性能计数器不可用"), "")];
+            Thread.Sleep(700);
+            if (PdhCollectQueryData(q) != 0) return [new(Loc.T("性能计数器不可用"), "")];
+            using var countersBuffer = new CounterBuffer();
             var rows = new List<Reading>();
-            var gpu = PerfArray(ids[0]).Where(x => x.key.Contains("_engtype_")).GroupBy(x => x.key.Split("_engtype_").Last());
+            var gpu = countersBuffer.Read(ids[0]).Where(x => x.key.Contains("_engtype_")).GroupBy(x => x.key.Split("_engtype_").Last());
             foreach (var engine in gpu)
             {
                 var high = engine.GroupBy(x => x.key.Split("_luid_").Last()).Max(g => g.Sum(x => x.value));
                 double busy = Math.Clamp(high, 0, 100);
                 rows.Add(new(engine.Key, $"{busy:F1}%", busy));
             }
-            var dedicated = PerfArray(ids[1]).ToList(); if (dedicated.Count != 0) rows.Add(new("独立显存使用", Size((long)dedicated.Sum(x => x.value))));
-            if (rows.Count == 0) rows.Add(new("GPU 计数器不可用", ""));
-            foreach (var disk in PerfArray(ids[3]).Where(x => x.key == "_Total")) rows.Add(new("磁盘平均响应", $"{disk.value * 1000:F1} ms"));
-            foreach (var core in PerfArray(ids[2]).Where(x => x.key != "_Total").OrderBy(x => int.TryParse(x.key, out int i) ? i : int.MaxValue))
+            var dedicated = countersBuffer.Read(ids[1]).ToList(); if (dedicated.Count != 0) rows.Add(new(Loc.T("独立显存使用"), Size((long)dedicated.Sum(x => x.value))));
+            if (rows.Count == 0) rows.Add(new(Loc.T("GPU 计数器不可用"), ""));
+            foreach (var disk in countersBuffer.Read(ids[3]).Where(x => x.key == "_Total")) rows.Add(new(Loc.T("磁盘平均响应"), $"{disk.value * 1000:F1} ms"));
+            foreach (var core in countersBuffer.Read(ids[2]).Where(x => x.key != "_Total").OrderBy(x => int.TryParse(x.key, out int i) ? i : int.MaxValue))
                 rows.Add(new("CPU " + core.key, $"{core.value:F1}%", Math.Clamp(core.value, 0, 100), true));
             return rows.ToArray();
         }
@@ -63,7 +100,7 @@ public partial class App
         var gpu = rows.Where(x => !x.Core && x.Load != null).OrderByDescending(x => x.Load).ToArray();
         var cores = rows.Where(x => x.Core).ToArray();
         var summary = rows.Where(x => x.Load == null && x.Value != "").ToList();
-        if (gpu.Length > 0) summary.Insert(0, new("最忙图形引擎", gpu[0].Value));
+        if (gpu.Length > 0) summary.Insert(0, new(Loc.T("最忙图形引擎"), gpu[0].Value));
         if (summary.Count > 0)
         {
             var values = summary.Select(x =>
@@ -103,8 +140,8 @@ public partial class App
             section.Children.Add(grid);
             report.Children.Add(section);
         }
-        Section("图形引擎", gpu, root.ActualWidth < 500 ? 1 : 2);
-        Section("逻辑处理器", cores, root.ActualWidth < 370 ? 1 : root.ActualWidth < 575 ? 2 : 4);
+        Section(Loc.T("图形引擎"), gpu, root.ActualWidth < 500 ? 1 : 2);
+        Section(Loc.T("逻辑处理器"), cores, root.ActualWidth < 370 ? 1 : root.ActualWidth < 575 ? 2 : 4);
         return report;
     }
 
@@ -116,41 +153,8 @@ public partial class App
         int token = version;
         Reading[] report;
         try { report = await Task.Run(PerfSample); }
-        catch (Exception) { report = [new("当前驱动不支持性能计数器", "")]; }
+        catch (Exception) { report = [new(Loc.T("当前驱动不支持性能计数器"), "")]; }
         finally { sampling = false; }
-        if (!closed && version == token) Info("当前负载", PerformanceReport(report), "\uE9D9");
-    }
-    void Links()
-    {
-        var s = perf.Link;
-        long interruptions = perf.Disconnects;
-        var p = Col();
-        if (s==null)
-            p.Children.Add(HeatmapNote($"无网卡采样  ·  断开 {interruptions} 次",Sub));
-        else
-        {
-            p.Children.Add(Kv("网卡连接时长 / 断开", Time(s[0]) + " / " + interruptions + " 次"));
-            p.Children.Add(Kv("Wi-Fi / 其他物理接口", Size(s[1]) + " / " + Size(s[2])));
-            p.Children.Add(Kv("下行峰值 / 上行峰值", Size(s[3]) + "/s · " + Size(s[4]) + "/s"));
-        }
-        try
-        {
-            var profile = Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile();
-            if (profile?.GetSignalBars() is byte bars) p.Children.Add(Kv("当前信号", bars + " / 5"));
-        }
-        catch (Exception) { }
-        p.Children.Add(Btn("查看应用流量", Attributed));
-        Add(Panel("连接统计", p), Panel("即时诊断", NetworkTools(interruptions)));
-    }
-    void FolderReport(string path, Dictionary<string, long> rows)
-    {
-        var name = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(path.ToUpperInvariant())));
-        var file = System.IO.Path.Combine(dir, name + ".json");
-        var last = new Dictionary<string, long>();
-        if (File.Exists(file)) try { last = JsonSerializer.Deserialize(File.ReadAllText(file), ScanJsonContext.Default.Scan) ?? last; } catch (JsonException) { }
-        var order = rows.Keys.Union(last.Keys).OrderByDescending(k => rows.GetValueOrDefault(k) - last.GetValueOrDefault(k)).Take(20);
-        var items = order.Select(k => Kv(k, Size(rows.GetValueOrDefault(k)) + (last.Count == 0 ? "" : "　变化 " + Size(rows.GetValueOrDefault(k) - last.GetValueOrDefault(k))))).ToArray();
-        File.WriteAllText(file, JsonSerializer.Serialize(rows, ScanJsonContext.Default.Scan));
-        Add(Panel(last.Count == 0 ? "目录占用 · 首次扫描" : "目录变化 · 较上次扫描", items));
+        if (!closed && version == token) Info(Loc.T("当前负载"), PerformanceReport(report), "\uE9D9");
     }
 }

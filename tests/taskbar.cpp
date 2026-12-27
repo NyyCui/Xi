@@ -10,6 +10,30 @@ static void check(bool ok, const char *why)
     if (!ok)
         throw runtime_error(why);
 }
+static void languageTests()
+{
+    constexpr LANGID zh = MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
+    constexpr LANGID en = MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
+    check(!XiText::useEnglish(0, zh) && XiText::useEnglish(0, en), "follow display language");
+    check(!XiText::useEnglish(1, en) && XiText::useEnglish(2, zh), "explicit language");
+    check(!XiText::useEnglish(0, MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL)) &&
+          XiText::useEnglish(0, MAKELANGID(LANG_GERMAN, SUBLANG_GERMAN)), "language fallback");
+    for (int choice : {2, 1})
+    {
+        XiText::selectLanguage(choice);
+        const bool en = choice == 2;
+        check(W(XiText::name()) == (en ? L"Xi" : L"汐"), "language round trip");
+        check(wcslen(XiText::trayTip()) < std::size(ni.szTip), "tray hint length");
+        HMENU parent = CreatePopupMenu();
+        Taskbar::appendMenu(parent);
+        wchar_t label[80]{};
+        GetMenuStringW(GetSubMenu(parent, 0), 24, label, 80, MF_BYCOMMAND);
+        DestroyMenu(parent);
+        check(W(label) == (en ? L"Network speed" : L"网速"), "taskbar menu language");
+        check(Taskbar::reading(5, Taskbar::colors()).detail.starts_with(en ? L"Keys " : L"键 "), "card language");
+    }
+    puts("PASS follow Windows, explicit languages, tray hint, taskbar menu and card");
+}
 static void visibilityTests()
 {
     using namespace Taskbar;
@@ -44,12 +68,15 @@ static void layouts()
         check(g.first == -g.px(1350) + g.px(9) && g.last == -g.px(850) - g.px(9), "largest padded gap");
         for (int mask = 1; mask < 64; ++mask)
         {
-            setOrder(mask);
-            for (int style = 0; style < 3; ++style)
-                for (offset = 0; offset < amount; ++offset)
+            for (int sequence : {123456,234561,345612,456123,561234,612345})
+            {
+                cfg.taskOrder = sequence;
+                setOrder(mask);
+                for (int style = 0; style < 3; ++style)
                 {
                     Plan p = arrange(g, style);
                     check(p.count && p.count <= 12 && g.px(p.width) <= g.last - g.first, "fit");
+                    check(p.cells[0].kind == order[0], "first enabled metric remains first");
                     check(g.px(p.height) <= g.thickness(), "cross axis");
                     for (int i = 0; i < p.count; i++)
                     {
@@ -58,8 +85,10 @@ static void layouts()
                         check(p.hit(c.x + c.w / 2, c.y + c.h / 2) == c.kind, "click destination");
                     }
                 }
+            }
         }
-        offset = 0;
+        cfg.taskOrder = 123456;
+        setOrder(63);
         g.first = 0;
         g.last = g.px(45);
         check(!arrange(g, 1).count, "crowded bar hidden");
@@ -202,9 +231,19 @@ static void exerciseHost()
                                                    GetSystemMetrics(SM_CXVIRTUALSCREEN), "strictly offscreen");
         schedule();
         check(showing && IsWindowVisible(strip), "hold frame across shell event");
-        auto before = offset;
-        SendMessageW(strip, WM_MOUSEWHEEL, MAKEWPARAM(0, -120), 0);
-        check(before != offset, "mouse wheel action");
+        const auto before = visible;
+        for (auto h : {strip,fly})
+            for (int delta : {-120,120,30,90,-360})
+            {
+                SendMessageW(h, WM_MOUSEWHEEL, MAKEWPARAM(0,delta), 0);
+                check(visible.count == before.count && visible.width == before.width, "stable wheel layout");
+                for (int i=0;i<before.count;++i)
+                {
+                    const auto &a=before.cells[i], &b=visible.cells[i];
+                    check(a.kind==b.kind && a.part==b.part && a.x==b.x && a.y==b.y, "wheel preserves item order");
+                }
+            }
+        puts("PASS taskbar and details ignore wheel, including partial deltas");
     }
     cfg.taskbar = false;
     Taskbar::configure();
@@ -275,6 +314,34 @@ static void renderSamples(bool capture)
             }
             if (capture)
                 saveRaster(railPixels, ("strip"+to_string(d)+to_string(style)+".bmp").c_str());
+            // Inspect the icon region, not just labels that could belong to load cells.
+            for (int selection : {0,1,2})
+            {
+                cfg.taskTemperature=selection;
+                sensors::latest.cpuTemp=-1;
+                sensors::latest.gpuTemp=selection ? 105 : 44;
+                visible=arrange(space,style);
+                paintStrip();
+                int first=0;
+                while(first<visible.count && visible.cells[first].kind!=3) ++first;
+                check(first<visible.count,"temperature in available gap");
+                const auto &c=visible.cells[first];
+                int left=c.x+(style==1 && selection ? (c.w-36)/2 : 3);
+                int warm=0;
+                for(int x=space.px(left);x<space.px(left+12);++x)
+                    for(int y=0;y<railPixels.h;++y)
+                    {
+                        DWORD pixel=railPixels.pixel[y*railPixels.w+x];
+                        if((pixel>>24)>60 && ((pixel>>16)&255)>(pixel&255)+20) ++warm;
+                    }
+                check(warm>4,"thermometer remains visible with missing CPU reading");
+                if(capture)
+                    saveRaster(railPixels,("strip"+to_string(d)+to_string(style)+"s"+to_string(selection)+".bmp").c_str());
+            }
+            cfg.taskTemperature=0;
+            sensors::latest.cpuTemp=52;
+            sensors::latest.gpuTemp=45;
+            visible=arrange(space,style);
         }
         paintCard();
         check(cardPixels.bmp && cardPixels.h == space.px(cardHeight()), "render details");
@@ -304,9 +371,13 @@ int main(int argc, char **argv)
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     try
     {
+        languageTests();
         visibilityTests();
         layouts();
         renderSamples(argc == 2 && string(argv[1]) == "--capture");
+        XiText::selectLanguage(2);
+        renderSamples(argc == 2 && string(argv[1]) == "--capture-en");
+        XiText::selectLanguage(1);
         puts("PASS layouts, hit regions, compact fallback, unavailable bars, user order, idle resources");
         if (argc == 2 && string(argv[1]) == "--inspect-shell")
         {

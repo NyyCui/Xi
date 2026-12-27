@@ -24,8 +24,21 @@ jobs:
           ./tests/analytics.ps1
           ./tests/heatmap.ps1
           ./tests/sensors.ps1
+      - name: Check CPU sources and GPU selection
+        shell: pwsh
+        run: |
+          ./tests/cpu_external.ps1
+          ./tests/gpu.ps1
+      - name: Check replay and desktop behavior
+        shell: pwsh
+        run: |
           ./tests/replay_core.ps1
           ./tests/process_core.ps1
+          ./tests/motion.ps1
+      - name: Validate multi-year rollups
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: ./tests/history.ps1
       - name: Build and verify portable archive
         shell: pwsh
         run: |
@@ -46,6 +59,16 @@ jobs:
           $name = 'Xi-win-x64.zip'
           Move-Item -LiteralPath $zip.FullName -Destination $name
           "$((Get-FileHash $name).Hash)  $name" | Set-Content SHA256SUMS.txt -Encoding ascii
+      - name: Check languages, navigation and settings on the unpacked build
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'xi-check/Xi'
+          ./tests/core.ps1 -BinDir $bin
+          ./tests/language.ps1 -BinDir $bin
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            ./tests/soak.ps1 -BinDir $bin
+            ./tests/features.ps1 -BinDir $bin
+          }
       - uses: actions/upload-artifact@v6
         with:
           name: Xi-win-x64
@@ -60,6 +83,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v7
         with:
           name: Xi-win-x64
@@ -81,13 +109,17 @@ jobs:
 
           下载 **Xi-win-x64.zip**，完整解压，进入 Xi 文件夹双击 **Xi.exe**。保留同级 runtime 目录。支持 Windows 10 2004（19041）及以上 x64 系统。可用 SHA256SUMS.txt 校验下载文件。
 
-          - 「资源监控」可切换历史趋势和实时监控。对照过去 60 秒的 CPU、内存、GPU、磁盘和网速曲线，按占用或读写量找出最忙的应用。
-          - 「系统诊断」把应用崩溃、无响应、异常重启、更新和负载记录排成时间线。点开事件，可以对照前后 5 分钟内的性能快照。
-          - 在「设置 → 监控与数据」点击「检测温度」，可自动试读 CPU 温度。增强读取默认关闭。
-          - 设置精简为四个分类。搜索可跨分类查找选项，任务栏关闭时只保留开关。
-          - 任务栏三种样式都能选 CPU、GPU 或双温显示。实时测温复用独立进程，停止后释放。
+          Download **Xi-win-x64.zip**, extract it and run **Xi/Xi.exe**. Keep the runtime folder alongside it. Requires Windows 10 version 2004 or later (x64).
+          NOTES
+          awk -v version="${GITHUB_REF_NAME%%-*}" '
+            /^## / { selected = ($2 == version); next }
+            selected { print }
+          ' CHANGELOG.md >> notes.md
+          cat >> notes.md <<'NOTES'
 
           首次运行即在本机统计。升级前请从托盘退出并备份数据目录。仅在本人或使用者同意的设备上运行。
+
+          Xi starts recording local statistics on first launch. Quit from the tray and back up your data before upgrading. Use Xi on your own PC or with permission.
 
           [使用指南](https://github.com/NyyCui/Xi/blob/main/docs/GUIDE.md) · [隐私说明](https://github.com/NyyCui/Xi/blob/main/docs/PRIVACY.md) · [更新记录](https://github.com/NyyCui/Xi/blob/main/CHANGELOG.md)
           NOTES

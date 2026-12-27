@@ -45,11 +45,11 @@ internal sealed class TrafficReport
 
     public static async Task<TrafficReport> Read(DateTime from, DateTime until, SoftwareCatalog catalog, CancellationToken cancel)
     {
-        if (until <= from) return new("这个时段尚未开始，请选择其他日期。");
+        if (until <= from) return new(Loc.T("这个时段尚未开始，请选择其他日期。"));
         try
         {
             var profile = NetworkInformation.GetInternetConnectionProfile();
-            if (profile == null) return new("当前没有可用的网络连接，连接后可重新查询。");
+            if (profile == null) return new(Loc.T("当前没有可用的网络连接，连接后可重新查询。"));
             var result = await profile.GetAttributedNetworkUsageAsync(from, until, new NetworkUsageStates()).AsTask(cancel);
             IEnumerable<Transfer> ReadRows()
             {
@@ -63,10 +63,10 @@ internal sealed class TrafficReport
             }
             return Group(ReadRows(), catalog, cancel);
         }
-        catch (OperationCanceledException) { return new("查询超时，请稍后重试。"); }
+        catch (OperationCanceledException) { return new(Loc.T("查询超时，请稍后重试。")); }
         catch (Exception e) when (e is UnauthorizedAccessException || e.HResult == unchecked((int)0x80070005))
-        { return new("Windows 未授权读取当前网络的分应用流量。"); }
-        catch (Exception) { return new("Windows 暂时无法提供流量记录，请稍后重试。"); }
+        { return new(Loc.T("Windows 未授权读取当前网络的分应用流量。")); }
+        catch (Exception) { return new(Loc.T("Windows 暂时无法提供流量记录，请稍后重试。")); }
     }
 
     public static TrafficReport Group(IEnumerable<Transfer> samples, SoftwareCatalog catalog, CancellationToken cancel = default)
@@ -81,7 +81,7 @@ internal sealed class TrafficReport
             if (!groups.TryGetValue(app.Key, out var row)) groups.Add(app.Key, row = new TrafficRow(app));
             row.Add(app, item);
         }
-        if (groups.Count == 0) return new("Windows 没有返回这个时段的应用流量记录。");
+        if (groups.Count == 0) return new(Loc.T("Windows 没有返回这个时段的应用流量记录。"));
         return new(null, groups.Values.OrderByDescending(x => x.Total).ThenBy(x => x.App.Title).ToArray());
     }
 
@@ -133,7 +133,7 @@ internal sealed class TrafficReport
         var logo = sample.Thumbnail;
         const StringComparison ci = StringComparison.OrdinalIgnoreCase;
         if ((sample.Id != null && id.Length == 0) || id.Equals("system", ci))
-            return new("system", name.Length > 0 ? name : "系统服务", null, logo);
+            return new("system", name.Length > 0 ? name : Loc.T("系统服务"), null, logo);
 
         string tail = id[(id.LastIndexOf('\\') + 1)..].Trim();
         if (tail.EndsWith(".exe", ci) && Readable(tail))
@@ -142,7 +142,7 @@ internal sealed class TrafficReport
             var product = catalog.Identify(tail, path, historical: path == null);
             string title = product.Title;
             if (title.Equals(tail, ci)) title = name.Length > 0 ? name : tail;
-            if (tail.Equals("svchost.exe", ci)) title = name.Length > 0 ? name : "服务主机";
+            if (tail.Equals("svchost.exe", ci)) title = name.Length > 0 ? name : Loc.T("服务主机");
             return new(product.Key, title, product.Path, logo, product.Priority);
         }
         if (id.Length <= 256 && id.Contains('!') && !id.Contains('\\') && !id.Any(char.IsControl))
@@ -174,10 +174,10 @@ internal sealed class TrafficReport
                 return new(hint.Key, hint.Title, hint.Path, logo, hint.Priority);
             if (id.Contains('\\') || hint.Path != null)
             {
-                string title = tail.Equals("svchost", ci) ? "服务主机" : hint.Path != null ? hint.Title : tail;
+                string title = tail.Equals("svchost", ci) ? Loc.T("服务主机") : hint.Path != null ? hint.Title : tail;
                 return new("id:" + id, title, hint.Path, logo);
             }
         }
-        return new("unresolved", "未识别应用");
+        return new("unresolved", Loc.T("未识别应用"));
     }
 }

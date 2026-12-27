@@ -4,7 +4,7 @@ namespace Xi;
 
 internal sealed record ProcessImage(string Exe, int Pid, long Born, Software Software, string? RecordedPath = null)
 {
-    public string Label => Exe.Length == 0 ? "未记录进程" : Pid > 0 ? $"{Exe}  ·  PID {Pid}" : Exe + "  ·  历史汇总";
+    public string Label => Exe.Length == 0 ? Loc.T("未记录进程") : Pid > 0 ? $"{Exe}  ·  PID {Pid}" : Exe + Loc.T("  ·  历史汇总");
 }
 
 internal class UseTotals
@@ -29,22 +29,25 @@ internal sealed class SoftwareUse(Software product) : UseTotals
 {
     public Software Product = product;
     public AppCategory? CustomCategory;
+    public int Purpose => CustomCategory?.Kind ?? AppCategory.Purpose(Product.Category);
     public AppCategory Category => CustomCategory ?? AppCategory.Default(Product.Category);
     public readonly long[] Hours = new long[24];
     public readonly List<ProcessUse> Members = [];
-    public long Longest;
+    public long Longest, First, Last, PriorMs, Focus;
+    public int ShortSessions, SessionCount;
+    public readonly long[] EntriesByBin = new long[31];
     public readonly long[] DurationByBin = new long[31];
     public readonly Queue<MinuteUse> RecentMinutes = new();
     public string Subtitle
     {
         get
         {
-            if (Product == SoftwareCatalog.Unknown) return "未记录进程";
+            if (Product == SoftwareCatalog.Unknown) return Loc.T("未记录进程");
             var main = Members[0].Image;
             var count = Members.Count;
             if (count == 1) return main.Exe;
             int pidCount = Members.Count(m => m.Image.Pid > 0);
-            string suffix = pidCount == count ? count + " 个进程" : count + " 项明细";
+            string suffix = pidCount == count ? count + Loc.T(" 个进程") : count + Loc.T(" 项明细");
             return main.Exe + "  ·  " + suffix;
         }
     }
@@ -55,7 +58,7 @@ internal readonly record struct UsagePoint(long Stamp, SoftwareUse Group, Proces
 
 // One shared period, one source for the ranking, totals, donut, chart and report.
 // The log is streamed once. No duplicate path strings on every minute of history.
-internal sealed class SoftwareLedger : UseTotals
+internal sealed partial class SoftwareLedger : UseTotals
 {
     public readonly List<UsagePoint> Points = [];
     public readonly List<SoftwareUse> Apps = [];
@@ -79,9 +82,11 @@ internal sealed class SoftwareLedger : UseTotals
         cmd.Parameters.AddWithValue("$table", table);
         return Convert.ToInt32(cmd.ExecuteScalar()) == 1;
     }
-    public static SoftwareLedger Read(SqliteConnection db, SoftwareCatalog catalog, long from, long to, CancellationToken cancel, int period = 0)
+    public static SoftwareLedger Read(SqliteConnection db, SoftwareCatalog catalog, long from, long to,
+        CancellationToken cancel, int period = 0, string? ini = null, int focusMinutes = 30)
     {
-        var ledger = new SoftwareLedger();
+        var ledger = new SoftwareLedger { FocusMinutes = Math.Clamp(focusMinutes, 10, 90) };
+        var resolve = AnalyticsPreferences.CategoryResolver(ini);
         var groups = new Dictionary<string, SoftwareUse>(StringComparer.OrdinalIgnoreCase);
         var known = new Dictionary<long, (SoftwareUse, ProcessUse)>();
         var legacy = new Dictionary<string, (SoftwareUse, ProcessUse)>(StringComparer.OrdinalIgnoreCase);
@@ -89,7 +94,7 @@ internal sealed class SoftwareLedger : UseTotals
         {
             var product = catalog.Identify(exe, path, historical: path == null);
             if (!groups.TryGetValue(product.Key, out var group))
-                groups.Add(product.Key, group = new(product));
+                groups.Add(product.Key, group = new(product) { CustomCategory = resolve(product) });
             if (product.Priority > group.Product.Priority) group.Product = product;
             var part = new ProcessUse(new(exe, pid, born, product, path));
             group.Members.Add(part);
@@ -97,6 +102,7 @@ internal sealed class SoftwareLedger : UseTotals
         }
         using var query = db.CreateCommand();
         bool modern = HasImages(db, "usage");
+        var analysis = new FocusAnalysis(ledger, db, catalog, resolve, modern, from, to, period, cancel);
         string fields = modern ? "p.id,p.path,p.pid,p.born" : "NULL,NULL,NULL,NULL";
         string join = modern ? "LEFT JOIN process_image p ON p.id=u.image_id" : "";
         query.CommandText = $"""
@@ -111,12 +117,16 @@ internal sealed class SoftwareLedger : UseTotals
         var start = DateTimeOffset.FromUnixTimeSeconds(from).LocalDateTime.Date;
         int bin = -1, hour = 0;
         bool night = false;
+        DateTime local = default;
+        long minuteEntries = 0;
         var session = new Sessions(ledger);
         var sample = new Dictionary<SoftwareUse, long>();
         var activities = new Dictionary<SoftwareUse, MinuteUse>();
         void FinishMinute()
         {
             if (minuteKeys > 0) ledger.TypingMinutes++;
+            if (minute >= 0) analysis.Minute(minute * 60, local, bin, minuteEntries, activities);
+            minuteEntries = 0;
             foreach (var (software, value) in activities)
             {
                 var recent = software.RecentMinutes;
@@ -142,12 +152,13 @@ internal sealed class SoftwareLedger : UseTotals
                 FinishMinute();
                 minute = stamp / 60;
                 minuteKeys = 0;
-                var local = DateTimeOffset.FromUnixTimeSeconds(stamp).LocalDateTime;
+                local = DateTimeOffset.FromUnixTimeSeconds(minute * 60).LocalDateTime;
                 bin = period switch { 0 => local.Hour, 3 => local.Month - 1, _ => (local.Date - start).Days };
                 hour = local.Hour;
                 night = local.Hour is >= 22 or < 6;
             }
             minuteKeys += keys;
+            minuteEntries += entries;
             ledger.PeakKeys = Math.Max(ledger.PeakKeys, minuteKeys);
             if (ms == 0 && keys == 0 && clicks == 0 && entries == 0) continue;
             (SoftwareUse app, ProcessUse process) pair;
@@ -179,8 +190,12 @@ internal sealed class SoftwareLedger : UseTotals
                 ledger.Bins[bin, 1] += keys;
                 ledger.Bins[bin, 2] += clicks;
                 group.DurationByBin[bin] += ms;
+                group.EntriesByBin[bin] += entries;
+                ledger.EntriesByBin[bin] += entries;
             }
             if (ms <= 0) continue;
+            if (group.First == 0) group.First = minute * 60;
+            group.Last = minute * 60;
             if (stamp != lastStamp)
             {
                 session.AddSample(lastStamp, sample);
@@ -194,6 +209,7 @@ internal sealed class SoftwareLedger : UseTotals
         session.AddSample(lastStamp, sample);
         session.Finish();
         FinishMinute();
+        analysis.Complete();
         ledger.Apps.AddRange(groups.Values.OrderByDescending(a => a.Ms).ThenBy(a => a.Product.Title, StringComparer.OrdinalIgnoreCase));
         foreach (var group in ledger.Apps) group.Members.Sort((a,b) => b.Ms.CompareTo(a.Ms));
         for (int i = 0; i < 31; i++)
@@ -208,11 +224,15 @@ internal sealed class SoftwareLedger : UseTotals
 
     // These summaries are shared by overview and reports. Keep them off the
     // dispatch thread and read them once per refresh, alongside the app list.
-    public void ReadSummaries(SqliteConnection db, long from, long to, ComparisonRange comparison, CancellationToken token,bool indexed=false)
+    public void ReadSummaries(SqliteConnection db, long from, long to, ComparisonRange comparison,
+        CancellationToken token, bool indexed = false, SoftwareCatalog? catalog = null, string? ini = null)
     {
         token.ThrowIfCancellationRequested();
         PreviousDates = comparison;
         Prior = PeriodTotals.Read(db, comparison,indexed);
+        PriorWork = PriorEntertainment = 0;
+        foreach (var app in Apps) app.PriorMs = 0;
+        if (Prior.HasUsage) ReadPriorApps(db, comparison, catalog ?? new SoftwareCatalog(), ini, token);
         token.ThrowIfCancellationRequested();
         using var totals = db.CreateCommand();
         totals.CommandText = indexed ? "SELECT sum(rx),sum(tx),sum(wr),sum(net_n) FROM xi_day WHERE t >= $lo AND t < $hi AND n>0" : "SELECT sum(rx),sum(tx),sum(wr),count(rx) FROM metrics WHERE t >= $lo AND t < $hi";
@@ -236,7 +256,9 @@ internal sealed class SoftwareLedger : UseTotals
             {
                 previous.Longest = Math.Max(previous.Longest, elapsed);
                 ledger.Longest = Math.Max(ledger.Longest, elapsed);
-                if (elapsed >= 1800000) ledger.Focus += elapsed;
+                previous.SessionCount++;
+                if (elapsed < 300000) { ledger.ShortSessions++; previous.ShortSessions++; }
+                if (elapsed >= 1800000) ledger.SingleAppFocus += elapsed;
             }
             elapsed = 0;
         }

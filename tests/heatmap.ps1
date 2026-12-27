@@ -15,6 +15,7 @@ $work = (Resolve-Path -LiteralPath $work).Path
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Center/HeatmapData.cs" />
+    <Compile Include="../../Center/Loc*.cs" />
     <Compile Include="HeatTest.cs" />
   </ItemGroup>
 </Project>

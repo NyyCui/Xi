@@ -6,6 +6,11 @@ public partial class App
     async Task CheckTraffic()
     {
         var log = new List<string>();
+        var truncated = RatesFromSample("3000 0\n429496 1500 3000\n429496 123");
+        if (truncated.Code != 0 || !truncated.Partial || truncated.Rates.Single().Down != 500 ||
+            RatesFromSample("3000 ?").Code == 0)
+            throw new Exception("Incomplete live traffic reports");
+        log.Add("PASS malformed headers and truncated live traffic records");
         var fixture = await Task.Run(() => TrafficReport.Group((Transfer[])[
             new(@"\Device\HarddiskVolume999\Browser\chrome.exe", "", 1_633_700_200, 364_061_041),
             new("Weixin.exe", null, 622_012_100, 122_046_191),
@@ -58,9 +63,14 @@ public partial class App
             var top = (Microsoft.UI.Xaml.Controls.Grid)body.Children[0];
             var toggle = (Microsoft.UI.Xaml.Controls.ToggleSwitch)top.Children[1];
             toggle.IsOn = mode == 1;
-            await Task.Delay(175);
+            // The switch refreshes the page asynchronously. Capture the replacement
+            // visual only after the query and its layout have both completed.
+            await AwaitPage();
             if (Opt("Heat") != (mode == 1 ? 1 : 0)) throw new Exception("Heatmap switch did not persist");
-            await Capture("heat-" + mode, content.Children[3]);
+            var heat = content.Children[3];
+            if (Elements<Microsoft.UI.Xaml.Controls.ToggleSwitch>(heat).First().IsOn != (mode == 1))
+                throw new Exception("Heatmap switch not reflected in the refreshed page");
+            await Capture("heat-" + mode, heat);
             Go(5);
             await AwaitPage();
             await ShowTraffic(since, until, fixture, $"traffic-{mode}");

@@ -6,7 +6,13 @@ using Microsoft.UI.Xaml.Media;
 namespace Xi;
 public partial class App
 {
-    Action? syncTask;
+    Action? syncTask, flushTaskbar;
+    void FlushTaskbar()
+    {
+        var pending = flushTaskbar;
+        flushTaskbar = null;
+        pending?.Invoke();
+    }
     static string TaskSequence(int order)
     {
         var digits = order.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -15,10 +21,10 @@ public partial class App
 
     UIElement TaskbarCard()
     {
-        var enabled = new ToggleSwitch { IsOn = Opt("Taskbar") != 0, MinWidth = 82, OnContent = "开", OffContent = "关" };
-        AutomationProperties.SetName(enabled, "显示任务栏监控");
+        var enabled = new ToggleSwitch { IsOn = Opt("Taskbar") != 0, MinWidth = 82, OnContent = Loc.T("开"), OffContent = Loc.T("关") };
+        AutomationProperties.SetName(enabled, Loc.T("显示任务栏监控"));
         var body = Col(dense ? 8 : 12);
-        body.Children.Add(Pair(SettingTitle("\uE9D9", "任务栏监控"), enabled));
+        body.Children.Add(Pair(SettingTitle("\uE9D9", Loc.T("任务栏监控")), enabled));
 
         // Don't construct previews or the advanced controls while off.
         bool syncing = false;
@@ -36,6 +42,7 @@ public partial class App
             if (refresh == null) body.Children.Add(TaskbarOptions(out refresh, out flush));
             else refresh();
         }
+        flushTaskbar = () => flush?.Invoke();
         syncTask = () =>
         {
             syncing = true;
@@ -55,28 +62,28 @@ public partial class App
 
     UIElement TaskbarOptions(out Action refresh, out Action flush)
     {
-        string[] styles = ["A  极简数字", "B  双行紧凑", "C  微型仪表"];
-        string[] items = ["网速", "CPU", "GPU", "温度", "内存", "键鼠"];
+        string[] styles = [Loc.T("A  极简数字"), Loc.T("B  双行紧凑"), Loc.T("C  微型仪表")];
+        string[] items = [Loc.T("网速"), "CPU", "GPU", Loc.T("温度"), Loc.T("内存"), Loc.T("键鼠")];
         int style = Math.Clamp(Opt("TaskStyle",1), 0, 2);
         int mask = Opt("TaskItems",15) & 63;
         if (mask == 0) mask = 15;
         string order = TaskSequence(Opt("TaskOrder",123456));
         int backdrop=Math.Clamp(Opt("TaskBackground"),0,2);
         int opacity=Math.Clamp(Opt("TaskOpacity",92),40,100);
-        var background=new ComboBox { ItemsSource=new[]{"原生透明","轻柔半透明","独立胶囊"}, SelectedIndex=backdrop, MinWidth=136 };
+        var background=new ComboBox { ItemsSource=new[]{Loc.T("原生透明"),Loc.T("轻柔半透明"),Loc.T("独立胶囊")}, SelectedIndex=backdrop, MinWidth=136 };
         var temperature = new ComboBox
         {
-            ItemsSource = new[] { "CPU 与 GPU", "仅 CPU", "仅 GPU" },
+            ItemsSource = new[] { Loc.T("CPU 与 GPU"), Loc.T("仅 CPU"), Loc.T("仅 GPU") },
             SelectedIndex = Math.Clamp(Opt("TaskTemperature"), 0, 2),
             MinWidth = 136
         };
-        AutomationProperties.SetName(temperature, "任务栏温度显示");
-        var separators=new CheckBox { Content="显示分隔线", IsChecked=Opt("TaskSeparators")!=0 };
+        AutomationProperties.SetName(temperature, Loc.T("任务栏温度显示"));
+        var separators=new CheckBox { Content=Loc.T("显示分隔线"), IsChecked=Opt("TaskSeparators")!=0 };
         var alpha=new Slider { Minimum=40, Maximum=100, StepFrequency=1, Value=opacity, MinWidth=100 };
         var percent=Text(opacity+"%",13,true);
-        var opacityLine=Pair(Leading(Text("背景不透明度",13),alpha),percent);
-        AutomationProperties.SetName(background,"任务栏背景");
-        AutomationProperties.SetName(alpha,"任务栏背景不透明度");
+        var opacityLine=Pair(Leading(Text(Loc.T("背景不透明度"),13),alpha),percent);
+        AutomationProperties.SetName(background,Loc.T("任务栏背景"));
+        AutomationProperties.SetName(alpha,Loc.T("任务栏背景不透明度"));
         var selectors = new Button[3];
         var preview = new Border
         {
@@ -86,30 +93,30 @@ public partial class App
         var host = Col(dense ? 8 : 12);
         var optionHost = Col(3);
         var checks = new CheckBox[items.Length];
-        var temperatureRow = Pair(Text("显示温度", 13), temperature);
+        var temperatureRow = Pair(Text(Loc.T("显示温度"), 13), temperature);
         var hint = HeatmapNote("", Sub);
         void Paint(bool animate)
         {
             for (int i = 0; i < selectors.Length; i++)
             {
                 selectors[i].Style = (Style)Resources[style == i ? "AccentButtonStyle" : "SubtleButtonStyle"];
-                AutomationProperties.SetHelpText(selectors[i], i == style ? "已选中" : "选择此样式");
+                AutomationProperties.SetHelpText(selectors[i], i == style ? Loc.T("已选中") : Loc.T("选择此样式"));
             }
             opacityLine.Visibility=backdrop==2?Visibility.Visible:Visibility.Collapsed;
             temperatureRow.Visibility = (mask & 8) != 0 ? Visibility.Visible : Visibility.Collapsed;
             percent.Text=opacity+"%";
             var group = Col(6);
-            group.Children.Add(Pair(Text("预览",12,true,Sub),Text("示例数据",12,false,Sub)));
+            group.Children.Add(Pair(Text(Loc.T("预览"),12,true,Sub),Text(Loc.T("示例数据"),12,false,Sub)));
             var metrics = Row();
             metrics.Spacing=0;
             metrics.HorizontalAlignment=HorizontalAlignment.Center;
-            string[] ink=Dark ? ["74C6FF","C2B9E6","81CFCB","BDC8DB","8FC1EF","C2B9E6"] :
-                ["0067C6","63529D","206E76","51637F","326596","63529D"];
-            string[] names=["↓","CPU","GPU","","RAM","键"];
+            string[] ink=Dark ? ["74C6FF","C2B9E6","81CFCB","FFCA77","8FC1EF","C2B9E6"] :
+                ["0067C6","63529D","206E76","A45900","326596","63529D"];
+            string[] names=["↓","CPU","GPU","","RAM",Loc.T("键")];
             string[] values=["8.6M","23%","16%","","46%","258"];
             UIElement Reading(string label,string value,int color,bool small=false)
             {
-                var pair=Row(Text(label,11,true,ink[color]),Text(value,small?11:12,true));
+                var pair=Row(Text(label,11,true,ink[color]),Text(value,small?11:12,true,color==3 ? ink[3] : null));
                 pair.Spacing=4;
                 return pair;
             }
@@ -135,35 +142,42 @@ public partial class App
                 pairedLoad=false;
                 if (i==5 || (i==0 && style!=2))
                 {
-                    var a=i==0?Reading("↑",style==1?"1.2 MB/s":"1.2M",0,style==1):Reading("键","258",0);
-                    var b=i==0?Reading("↓",style==1?"8.6 MB/s":"8.6M",2,style==1):Reading("鼠","78",2);
+                    var a=i==0?Reading("↑",style==1?"1.2 MB/s":"1.2M",0,style==1):Reading(Loc.T("键"),"258",0);
+                    var b=i==0?Reading("↓",style==1?"8.6 MB/s":"8.6M",2,style==1):Reading(Loc.T("鼠"),"78",2);
                     Cell(style==1?Stack(a,b):Row(a,b));
                 }
                 else if (i == 3)
                 {
                     int selection = temperature.SelectedIndex;
+                    var symbol = Icon("\uE9CA",14,ink[3]);
+                    AutomationProperties.SetName(symbol,Loc.T("温度"));
+                    var thermal = Row(symbol);
+                    thermal.Spacing = 5;
                     if (selection == 0 && style == 1)
-                    {
-                        Cell(aligned
+                        thermal.Children.Add(aligned
                             ? Stack(Text("52°C",12,true,ink[3]),Text("45°C",12,true,ink[3]))
                             : Stack(Reading("CPU","52°C",3,true),Reading("GPU","45°C",3,true)));
-                        continue;
-                    }
-                    void TemperatureCell(string label, int degrees)
+                    else
                     {
-                        if (style == 1)
+                        var readings = Row();
+                        readings.Spacing = 12;
+                        void TemperatureCell(string label, int degrees)
                         {
-                            var one = Stack(Text(label,11,true,ink[3]),Text($"{degrees}°C",12,true));
-                            foreach (var e in one.Children.Cast<FrameworkElement>()) e.HorizontalAlignment = HorizontalAlignment.Center;
-                            Cell(one);
-                            return;
+                            if (style == 1)
+                            {
+                                var one = Stack(Text(label,11,true,ink[3]),Text($"{degrees}°C",12,true,ink[3]));
+                                foreach (var e in one.Children.Cast<FrameworkElement>()) e.HorizontalAlignment = HorizontalAlignment.Center;
+                                readings.Children.Add(one);
+                                return;
+                            }
+                            var reading = Reading(label, $"{degrees}°C", 3, style == 2);
+                            readings.Children.Add(style == 0 ? reading : Stack(reading, Meter(degrees / 100d, ink[3], 3)));
                         }
-                        var reading = Reading(label, $"{degrees}°", 3, style == 2);
-                        if (style == 0) Cell(reading);
-                        else Cell(Stack(reading, Meter(degrees / 100d, ink[3], 3)));
+                        if (selection != 2) TemperatureCell("CPU", 52);
+                        if (selection != 1) TemperatureCell("GPU", 45);
+                        thermal.Children.Add(readings);
                     }
-                    if (selection != 2) TemperatureCell("CPU", 52);
-                    if (selection != 1) TemperatureCell("GPU", 45);
+                    Cell(thermal);
                 }
                 else if(style==1)
                 {
@@ -195,7 +209,7 @@ public partial class App
                 CornerRadius=new CornerRadius(backdrop==1?7:10) };
             group.Children.Add(new Viewbox {Child=rail,Stretch=Stretch.Uniform,StretchDirection=StretchDirection.DownOnly,Height=48});
             preview.Child = group;
-            hint.Text = "悬停看详情，滚轮切换，单击打开统计中心。";
+            hint.Text = Loc.T("悬停看详情，单击打开统计，右键调整显示。");
             if (animate) Reveal(group,true);
         }
         bool syncing = false;
@@ -213,7 +227,7 @@ public partial class App
                 if (next == 0)
                 {
                     box.IsChecked = true;
-                    hint.Text = "至少保留一项。";
+                    hint.Text = Loc.T("至少保留一项。");
                     return;
                 }
                 mask = next;
@@ -239,22 +253,24 @@ public partial class App
                         Save("TaskOrder",int.Parse(order));
                         Arrange();
                         Paint(true);
-                    },(offset < 0 ? "上移" : "下移") + items[i]);
+                    },(offset < 0 ? Loc.T("上移") : Loc.T("下移")) + items[i]);
                     b.IsEnabled = position + offset >= 0 && position + offset < order.Length;
                     return b;
                 }
                 optionHost.Children.Add(Pair(Leading(Text($"{position+1}",12,true,Sub), Text(items[i],13)),Row(Move(-1),Move(1))));
             }
         }
-        var fullscreen = new ToggleSwitch { IsOn = Opt("TaskHideFullscreen",1) != 0, MinWidth = 90, OnContent = "开", OffContent = "关" };
-        AutomationProperties.SetName(fullscreen,"全屏时隐藏任务栏监控");
+        var fullscreen = new ToggleSwitch { IsOn = Opt("TaskHideFullscreen",1) != 0, MinWidth = 90, OnContent = Loc.T("开"), OffContent = Loc.T("关") };
+        AutomationProperties.SetName(fullscreen,Loc.T("全屏时隐藏任务栏监控"));
         fullscreen.Toggled += (_,_) => { if (!syncing) Save("TaskHideFullscreen", fullscreen.IsOn ? 1 : 0); };
-        int change = 0, panelVersion = version;
+        int panelVersion = version;
+        Microsoft.UI.Dispatching.DispatcherQueueTimer? delay = null;
         bool pending = false;
         void CommitOpacity()
         {
             if (!pending || moving || closed || panelVersion != version) return;
             pending = false;
+            delay?.Stop();
             Save("TaskOpacity", opacity);
         }
         flush = CommitOpacity;
@@ -299,16 +315,22 @@ public partial class App
         };
         separators.Click+=(_,_)=>{Save("TaskSeparators",separators.IsChecked==true?1:0);Paint(false);};
         // Preview the thumb locally. Only write after a brief pause in input.
-        alpha.ValueChanged+=async (_,_)=>{
-            if(syncing || opacity==(int)alpha.Value)return;
+        alpha.ValueChanged+=(_,_)=>{
+            if(syncing || closed || moving || panelVersion!=version || opacity==(int)alpha.Value)return;
             pending = true;
-            int ticket=++change;
             opacity=(int)alpha.Value;
             percent.Text=opacity+"%";
             if(preview.Child is StackPanel group && group.Children.Last() is Viewbox {Child:Border b} && backdrop==2)
                 b.Background.Opacity=opacity/100.0;
-            await Task.Delay(180);
-            if (ticket == change) CommitOpacity();
+            if (delay == null)
+            {
+                delay = alpha.DispatcherQueue.CreateTimer();
+                delay.Interval = TimeSpan.FromMilliseconds(180);
+                delay.IsRepeating = false;
+                delay.Tick += (_, _) => CommitOpacity();
+            }
+            delay.Stop();
+            delay.Start();
         };
 
         for (int i=0;i<styles.Length;i++)
@@ -323,20 +345,20 @@ public partial class App
             Background = Brush(Dark ? "303B4E" : "E3EBF8"), Child = Columns(selectors,3,!tiny) });
         host.Children.Add(preview);
         var metricGrid = Col(4);
-        metricGrid.Children.Add(Text("显示指标", 13, true));
+        metricGrid.Children.Add(Text(Loc.T("显示指标"), 13, true));
         metricGrid.Children.Add(Columns(checks, tiny ? 2 : narrow ? 3 : 6, true));
         metricGrid.Children.Add(hint);
         host.Children.Add(metricGrid);
         host.Children.Add(temperatureRow);
 
         var details = Col(10);
-        var appearance = Leading(Text("背景", 13), background);
+        var appearance = Leading(Text(Loc.T("背景"), 13), background);
         details.Children.Add(tiny ? StackAppearance() : Pair(appearance, separators));
         details.Children.Add(opacityLine);
-        details.Children.Add(Pair(Text("全屏时隐藏"), fullscreen));
-        details.Children.Add(Text("排列顺序", 13, true));
+        details.Children.Add(Pair(Text(Loc.T("全屏时隐藏")), fullscreen));
+        details.Children.Add(Text(Loc.T("排列顺序"), 13, true));
         details.Children.Add(optionHost);
-        var advanced = SettingsFold("高级设置", details);
+        var advanced = SettingsFold(Loc.T("高级设置"), details);
         advanced.Expanding += (_, _) => { if (optionHost.Children.Count == 0) Arrange(); };
         host.Children.Add(advanced);
         return host;

@@ -12,14 +12,14 @@ public partial class App
     {
         if (openDialog != null || closed || moving) return;
         try { await ShowDetails(a); }
-        catch (COMException) { if (!closed) Info("应用详情", Empty("请关闭当前对话框后重试。")); }
+        catch (COMException) { if (!closed) Info(Loc.T("应用详情"), Empty(Loc.T("请关闭当前对话框后重试。"))); }
     }
 
     // Keep native modal focus, Escape, backdrop and transitions. Only this
     // dialog uses the larger surface, with the dismissal action in the header.
     async Task ShowDetails(SoftwareUse app, string? captureId = null)
     {
-        var (dialog, layout, close) = DialogFrame(app.Product.Title + "使用详情");
+        var (dialog, layout, close) = DialogFrame(app.Product.Title + " · " + Loc.T("使用详情"));
         dialog.Resources["ContentDialogMaxWidth"] = 800d;
         var labels = Col(2);
         var name = Text(app.Product.Title, 21, true);
@@ -49,7 +49,7 @@ public partial class App
         (bool Slim, bool Short, bool Tiny)? previous = null;
         Action<int, bool>? showTab = null;
         string[] tabs = app.Product == SoftwareCatalog.Unknown
-            ? ["进程明细", "活跃记录"] : ["进程明细", "活跃记录", "正在运行", "按键热力图"];
+            ? [Loc.T("进程明细"), Loc.T("活跃记录")] : [Loc.T("进程明细"), Loc.T("活跃记录"), Loc.T("正在运行"), Loc.T("按键热力图")];
         var buttons = new Button[tabs.Length];
         void Fit()
         {
@@ -111,7 +111,7 @@ public partial class App
                     titles[i].Foreground = Brush(selected ? Accent : Sub);
                     titles[i].FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
                     marks[i].Opacity = selected ? 1 : 0;
-                    AutomationProperties.SetItemStatus(buttons[i], selected ? "已选择" : "");
+                    AutomationProperties.SetItemStatus(buttons[i], selected ? Loc.T("已选择") : "");
                 }
                 hero.Visibility = metrics.Visibility = index == 3 ? Visibility.Collapsed : Visibility.Visible;
                 if (index == 3) host.Child = AppKeysView(app,first,until,true);
@@ -129,7 +129,7 @@ public partial class App
             {
                 int slot = i;
                 var panel = Col(0);
-                string caption = root.ActualWidth < 410 ? new[] { "进程", "活跃", "运行", "键位" }[i] : tabs[i];
+                string caption = root.ActualWidth < 410 ? new[] { Loc.T("进程"), Loc.T("活跃"), Loc.T("运行"), Loc.T("键位") }[i] : tabs[i];
                 var label = Row(titles[i] = Text(caption, slim ? 13 : 14, true));
                 label.Spacing = 5;
                 if (i == 0 && !slim)
@@ -178,9 +178,9 @@ public partial class App
                 if (captureId == "app-heat")
                 {
                     showTab!(3,false);
-                    for (int i=0; i<35 && !Elements<TextBlock>(layout).Any(t=>t.Text.StartsWith("最高频")); i++)
+                    for (int i=0; i<35 && !Elements<TextBlock>(layout).Any(t=>t.Text.StartsWith(Loc.T("最高频"))); i++)
                         await Task.Delay(80);
-                    if (!Elements<TextBlock>(layout).Any(t=>t.Text.StartsWith("最高频")) || viewer.ScrollableWidth > 1)
+                    if (!Elements<TextBlock>(layout).Any(t=>t.Text.StartsWith(Loc.T("最高频"))) || viewer.ScrollableWidth > 1)
                         throw new Exception("App key tab failed");
                     await Task.Delay(160);
                 }

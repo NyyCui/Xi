@@ -1,5 +1,7 @@
 #pragma once
 #include <cstdlib>
+#include <intrin.h>
+#include "cpu_external.h"
 
 // AMD ADL public ABI, see GPUOpen-LibrariesAndSDKs/display-library,
 // adl_defines.h and adl_structures.h. No driver installation or tuning APIs.
@@ -7,7 +9,41 @@
 namespace xiTemp
 {
 enum Status { Off, Ready, Unsupported, NoReading, Timeout, Missing };
-struct Result { int cpu = -1, status = NoReading; };
+// Readings and request modes are separate fields on the XiCenter pipe.
+// HP and Dell are detected automatically, never persisted as preferences.
+enum Source { None, HwInfo, Amd, CoreTemp, Libre, Open, Aida, Hp, Dell };
+enum Mode { HwOnly, Automatic, AdlOnly, CoreOnly, LibreOnly, OpenOnly, AidaOnly, AutoShared, Skip };
+// A portable folder can move to another machine with an old ADL preference.
+inline bool amdCpu()
+{
+    static const bool amd = [] {
+        int id[4]{};
+        __cpuid(id,0);
+        return id[1] == 0x68747541 && id[3] == 0x69746E65 && id[2] == 0x444D4163;
+    }();
+    return amd;
+}
+inline int modeFor(int preference, bool amd)
+{
+    if (preference == HwInfo) return HwOnly;
+    if (preference == Amd && amd) return AdlOnly;
+    if (preference >= CoreTemp && preference <= Aida) return preference;
+    return preference == AutoShared ? AutoShared : Automatic;
+}
+inline bool needsHelper(int mode)
+{
+    return mode == Automatic || mode == AdlOnly || mode == LibreOnly || mode == OpenOnly || mode == AutoShared;
+}
+struct Result { int cpu = -1, status = NoReading, source = None; };
+inline bool valid(const Result &r, int mode)
+{
+    if (r.status != Ready || r.cpu < 1 || r.cpu > 135) return false;
+    if (r.source == Hp || r.source == Dell) return mode == Automatic;
+    if (r.source == Amd) return mode == Automatic || mode == AdlOnly;
+    if (r.source == Libre || r.source == Open)
+        return mode == AutoShared || mode == Automatic || mode == r.source;
+    return false;
+}
 struct Sensor { int supported, value; };
 struct Log { int size; Sensor sensors[256]; };
 
@@ -17,7 +53,7 @@ inline Result decode(const Log &log)
     const Sensor &cpu = log.sensors[32];
     if (cpu.supported != 1) return {-1, Unsupported};
     if (cpu.value < 1 || cpu.value > 135) return {};
-    return {cpu.value, Ready};
+    return {cpu.value, Ready, Amd};
 }
 
 class Adl
@@ -105,7 +141,8 @@ class Worker
 {
     HANDLE input = nullptr, output = nullptr, process = nullptr;
     ULONGLONG retry = 0;
-    int failure = Off;
+    unsigned unavailable = 0;
+    int failure = Off, activeMode = -1;
     bool start()
     {
         wchar_t exe[32768];
@@ -145,11 +182,17 @@ class Worker
         process = pi.hProcess;
         return true;
     }
+    bool waitingForProvider() const
+    {
+        return activeMode == Automatic && (failure == Unsupported || failure == Missing);
+    }
     Result fail(int reason)
     {
         stop();
         failure = reason;
-        retry = GetTickCount64() + (reason == Unsupported || reason == Missing ? 300000 : 60000);
+        bool missing = reason == Unsupported || reason == Missing;
+        retry = GetTickCount64() + (missing ? 300000 : 60000);
+        unavailable = waitingForProvider() ? xiExternal::runningMask() : 0;
         return {-1, failure};
     }
 public:
@@ -161,12 +204,23 @@ public:
         process = input = output = nullptr;
         retry = 0;
     }
-    Result read()
+    Result read(int mode = AdlOnly)
     {
-        if (retry && GetTickCount64() < retry) return {-1, failure};
+        if (!needsHelper(mode)) return {-1, Unsupported};
+        if (activeMode != mode)
+        {
+            stop();
+            activeMode = mode;
+        }
+        // A newly started WMI monitor can supply a reading while hardware
+        // discovery is cooling down. Never bypass the timeout backoff.
+        if (retry && GetTickCount64() < retry &&
+            !(waitingForProvider() && (xiExternal::runningMask() & ~unavailable))) return {-1, failure};
+        retry = 0;
         if (!process && !start()) return fail(NoReading);
         DWORD written = 0;
-        if (!WriteFile(input, "T", 1, &written, nullptr) || written != 1) return fail(NoReading);
+        char request = char('a' + mode);
+        if (!WriteFile(input, &request, 1, &written, nullptr) || written != 1) return fail(NoReading);
         Result result;
         auto startTime = GetTickCount64();
         for (;;)
@@ -183,7 +237,7 @@ public:
         }
         DWORD received = 0;
         if (!ReadFile(output, &result, sizeof(result), &received, nullptr) || received != sizeof(result)) return fail(NoReading);
-        if (result.status != Ready || result.cpu < 1 || result.cpu > 135)
+        if (!valid(result, mode))
             return fail(result.status == Missing || result.status == Unsupported ? result.status : NoReading);
         return result;
     }

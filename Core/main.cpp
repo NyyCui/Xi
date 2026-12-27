@@ -21,6 +21,8 @@
 #include <cstdio>
 #include <psapi.h>
 #include "resource.h"
+#include "language.h"
+#include "cpu_external.h"
 using namespace std;
 using U = unsigned long long;
 using W = wstring;
@@ -113,7 +115,8 @@ void selectProcess(ProcessImage image)
 }
 bool held[256]{};
 POINT lastCursor{};
-U lastMove, lastAccount, activeMs, reminded, highSince, alerted;
+U lastMove, lastAccount, activeMs, reminded, alerted;
+constexpr U maxSampleGap = 15000;
 bool inactive()
 {
     return paused || locked || asleep || screenOff;
@@ -164,7 +167,7 @@ void account()
 {
     U now = GetTickCount64(), dt = now - lastAccount;
     lastAccount = now;
-    if (inactive() || idle() || dt > 15000)
+    if (inactive() || idle() || dt > maxSampleGap)
     {
         activeMs = 0;
         reminded = 0;
@@ -252,7 +255,7 @@ void input(LPARAM lp)
 }
 struct Perf
 {
-    int cpu = 0, ram = 0, battery = -1, ac = -1;
+    int cpu = -1, ram = -1, battery = -1, ac = -1;
     double rx = 0, tx = 0;
 } perf;
 struct LinkSample
@@ -353,35 +356,52 @@ namespace replay
 void reset();
 void sample(U now, int cpu, int ram);
 }
+namespace Activity { inline void interrupt(); }
+U beginInterval(U now)
+{
+    U elapsed = prevTick ? now - prevTick : 0;
+    prevTick = now;
+    if (elapsed && elapsed <= maxSampleGap)
+        return elapsed;
+    // A resume can arrive without a suspend notification. Re-prime all
+    // interval counters without charging the gap to activity or uptime.
+    baseIdle = baseK = baseU = 0;
+    adapters.clear();
+    wasUp = -1;
+    Activity::interrupt();
+    replay::reset();
+    sensors::resetSampling();
+    return 0;
+}
+int sampleCpu(U idleTicks, U kernel, U user)
+{
+    int result = -1;
+    if (baseK && kernel >= baseK && user >= baseU && idleTicks >= baseIdle)
+    {
+        U total = (kernel - baseK) + (user - baseU);
+        U wait = idleTicks - baseIdle;
+        if (total && wait <= total)
+            result = clamp(int(100. * (total - wait) / total + .5), 0, 100);
+    }
+    baseIdle = idleTicks;
+    baseK = kernel;
+    baseU = user;
+    return result;
+}
 void monitor()
 {
-    U now = GetTickCount64(), elapsed = prevTick ? now - prevTick : 0;
-    prevTick = now;
-    bool cpuValid = false;
+    U now = GetTickCount64(), elapsed = beginInterval(now);
     FILETIME i, k, u;
-    auto ticks = [](FILETIME a) { return (U(a.dwHighDateTime) << 32) | a.dwLowDateTime; };
-    if (GetSystemTimes(&i, &k, &u))
-    {
-        U a = ticks(i), b = ticks(k), c = ticks(u), d = b + c - baseK - baseU;
-        if (baseK && d && a >= baseIdle && a - baseIdle <= d)
-        {
-            perf.cpu = clamp(int(100. - 100. * (a - baseIdle) / d + .5), 0, 100);
-            cpuValid = true;
-        }
-        baseIdle = a;
-        baseK = b;
-        baseU = c;
-    }
+    perf.cpu = GetSystemTimes(&i, &k, &u) ? sampleCpu(fileTicks(i), fileTicks(k), fileTicks(u))
+                                          : sampleCpu(0, 0, 0);
     MEMORYSTATUSEX mem{sizeof(mem)};
-    bool ramValid = GlobalMemoryStatusEx(&mem) != FALSE;
-    if (ramValid)
-        perf.ram = mem.dwMemoryLoad;
+    perf.ram = GlobalMemoryStatusEx(&mem) && mem.dwMemoryLoad <= 100 ? int(mem.dwMemoryLoad) : -1;
     perf.battery = perf.ac = -1;
     SYSTEM_POWER_STATUS ps{};
     if (GetSystemPowerStatus(&ps))
     {
-        perf.battery = ps.BatteryLifePercent == 255 ? -1 : ps.BatteryLifePercent;
-        perf.ac = ps.ACLineStatus;
+        if (ps.BatteryLifePercent <= 100) perf.battery = ps.BatteryLifePercent;
+        if (ps.ACLineStatus <= 1) perf.ac = ps.ACLineStatus;
     }
     U in = 0, out = 0;
     LinkSample link;
@@ -405,7 +425,8 @@ void monitor()
     {
         auto read = [&](PDH_HCOUNTER c) {
             PDH_FMT_COUNTERVALUE d{};
-            return c && PdhGetFormattedCounterValue(c, PDH_FMT_DOUBLE, nullptr, &d) == 0 && d.doubleValue > 0
+            return c && PdhGetFormattedCounterValue(c, PDH_FMT_DOUBLE, nullptr, &d) == 0 &&
+                           d.CStatus <= 1 && isfinite(d.doubleValue) && d.doubleValue > 0
                        ? U(d.doubleValue * elapsed / 1000.)
                        : 0;
         };
@@ -417,8 +438,8 @@ void monitor()
         U stamp = time(nullptr);
         auto &s = pendingMetrics[{stamp / 60, perf.ac, network}];
         s.stamp = stamp;
-        if (cpuValid) s.cpu.add(perf.cpu, stamp);
-        if (ramValid) s.ram.add(perf.ram, stamp);
+        s.cpu.add(perf.cpu, stamp);
+        s.ram.add(perf.ram, stamp);
         s.level.add(perf.battery, stamp);
         s.peakRx = max(s.peakRx, U(perf.rx));
         s.peakTx = max(s.peakTx, U(perf.tx));
@@ -432,7 +453,7 @@ void monitor()
         s.elapsed += elapsed;
     }
     sensors::tick();
-    replay::sample(now, cpuValid ? perf.cpu : -1, ramValid ? perf.ram : -1);
+    replay::sample(now, perf.cpu, perf.ram);
 }
 bool sql(const char *s)
 {
@@ -551,6 +572,13 @@ void includePending(U &keys, U &clicks, U &ms)
             }
 }
 #include "activity_extras.h"
+bool needsFlush()
+{
+    // Pausing collection must not discard a failed transaction. Retry only
+    // existing data until storage becomes available again.
+    return db && (!inactive() || !pendingUsage.empty() || !pendingMetrics.empty() ||
+                  !appheat::pending.empty() || !sensors::pending.empty());
+}
 bool flush()
 {
     account();
@@ -559,45 +587,45 @@ bool flush()
     bool ok = true;
     U k = 0, m = 0, a = 0;
     ImageLookup images;
-    auto put = [&](const char *q, const W *str, initializer_list<U> values, const ProcessImage *image = nullptr) {
-        sqlite3_stmt *s = nullptr;
-        if (sqlite3_prepare_v2(db, q, -1, &s, nullptr))
-        {
-            ok = false;
-            return;
-        }
+    // Prepare each statement once per flush. A failed write can end the
+    // transaction itself, so never step another statement after an error.
+    sqlite3_stmt *usage = nullptr, *keys = nullptr, *metrics = nullptr, *link = nullptr;
+    auto put = [&](sqlite3_stmt *&s, const char *q, const W *str, initializer_list<U> values,
+                   const ProcessImage *image = nullptr) {
+        if (!ok) return;
+        ok = s ? sqlite3_reset(s) == SQLITE_OK : sqlite3_prepare_v2(db, q, -1, &s, nullptr) == SQLITE_OK;
         int j = 1;
         if (str)
-            sqlite3_bind_text16(s, j++, str->c_str(), -1, SQLITE_STATIC);
+            ok = ok && sqlite3_bind_text16(s, j++, str->c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK;
         for (auto v : values)
-            sqlite3_bind_int64(s, j++, (sqlite3_int64)v);
-        if ((image && !images.bind(s, j, *image)) || sqlite3_step(s) != SQLITE_DONE)
-            ok = false;
-        sqlite3_finalize(s);
+            ok = ok && sqlite3_bind_int64(s, j++, (sqlite3_int64)v) == SQLITE_OK;
+        ok = ok && (!image || images.bind(s, j, *image)) && sqlite3_step(s) == SQLITE_DONE;
     };
     for (const auto &[minute, batch] : pendingUsage)
     {
+        if (!ok) break;
         for (const auto &[app, v] : batch.apps)
-            put("INSERT INTO usage(app,t,ms,k,l,r,mid,wheel,px,entries,image_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)", &app.name,
+            put(usage, "INSERT INTO usage(app,t,ms,k,l,r,mid,wheel,px,entries,image_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)", &app.name,
                 {batch.stamp, v.ms, v.k, v.l, v.r, v.mid, v.wheel, v.pixels, v.entries}, &app);
         wchar_t localDate[32];
         swprintf_s(localDate, L"%04d-%02d-%02d", batch.date / 10000, batch.date / 100 % 100, batch.date % 100);
         W keyDay = localDate;
         for (int i = 0; i < 256; i++)
             if (batch.hits[i])
-                put("INSERT INTO keys VALUES(?,?,?) ON CONFLICT(day,v) DO UPDATE SET n=n+excluded.n", &keyDay,
+                put(keys, "INSERT INTO keys VALUES(?,?,?) ON CONFLICT(day,v) DO UPDATE SET n=n+excluded.n", &keyDay,
                     {U(i), batch.hits[i]});
     }
     ULARGE_INTEGER f{};
-    if (!pendingMetrics.empty() && !GetDiskFreeSpaceExW(L"C:\\", &f, nullptr, nullptr))
+    if (ok && !pendingMetrics.empty() && !GetDiskFreeSpaceExW(L"C:\\", &f, nullptr, nullptr))
         f.QuadPart = U(-1);
     for (const auto &[key, s] : pendingMetrics)
     {
+        if (!ok) break;
         const auto &c = s.cpu, &r = s.ram, &b = s.level;
         auto mean = [](const RangeStats &range) {
             return range.count ? (range.total + range.count / 2) / range.count : U(-1);
         };
-        put("INSERT INTO metrics(t,cpu,ram,rx,tx,rd,wr,free,battery,ac,elapsed,"
+        put(metrics, "INSERT INTO metrics(t,cpu,ram,rx,tx,rd,wr,free,battery,ac,elapsed,"
             "cpu_sum,cpu_n,cpu_min,cpu_max,cpu_at,ram_sum,ram_n,ram_min,ram_max,ram_at,"
             "battery_sum,battery_n,battery_min,battery_max,battery_at)"
             " VALUES(?,?,?,nullif(?,-1),nullif(?,-1),?,?,nullif(?,-1),?,?,?, ?,?,?,?,?, ?,?,?,?,?, ?,?,?,?,?)", nullptr,
@@ -606,9 +634,11 @@ bool flush()
              c.total,c.count,c.low,c.high,c.at, r.total,r.count,r.low,r.high,r.at,
              b.total,b.count,b.low,b.high,b.at});
         if (key.network)
-            put("INSERT INTO link VALUES(?,?,?,?,?,?,?)", nullptr,
+            put(link, "INSERT INTO link VALUES(?,?,?,?,?,?,?)", nullptr,
                 {s.stamp, s.elapsed, s.connected, s.wifiBytes, s.ethBytes, s.peakRx, s.peakTx});
     }
+    for (auto *statement : {usage, keys, metrics, link})
+        sqlite3_finalize(statement);
     ok = ok && appheat::write() && sensors::write(db);
     if (!ok || !sql("COMMIT"))
     {
@@ -674,7 +704,7 @@ void layout(bool animate = false)
         return;
     }
     SetWindowPos(wnd, cfg.top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-    if (hiddenFull || locked)
+    if (hiddenFull || locked || asleep || screenOff)
     {
         Widget::finish();
         ShowWindow(wnd, SW_HIDE);
@@ -735,10 +765,26 @@ void refreshTheme()
                  L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
     dark = cfg.theme == 2 || (!cfg.theme && !light);
 }
+// Keep the existing tray icon and callback. Replacing the icon can move it
+// in Explorer or make it blink during a language change.
+void refreshLanguage()
+{
+    const bool previous = XiText::english;
+    XiText::selectLanguage(opt(L"Language", testing ? 1 : 0));
+    if (previous == XiText::english || !wnd)
+        return;
+    SetWindowTextW(wnd, XiText::name());
+    if (testing || !ni.hWnd)
+        return;
+    ni.uFlags = NIF_TIP;
+    wcscpy_s(ni.szTip, XiText::trayTip());
+    Shell_NotifyIconW(NIM_MODIFY, &ni);
+}
 namespace Taskbar { void configure(); }
 void configure()
 {
     const auto before = cfg;
+    refreshLanguage();
     cfg.interval = clamp(opt(L"Interval", 2), 1, 10);
     cfg.mode = taskBenchmark ? trayMode : clamp(opt(L"Mode", 0), 0, trayMode);
     cfg.theme = opt(L"Theme");
@@ -824,22 +870,6 @@ W speed(double b)
     swprintf_s(s, L"%.1f %s", b >= 1048576 ? b / 1048576 : b / 1024, b >= 1048576 ? L"MB/s" : L"KB/s");
     return s;
 }
-bool full()
-{
-    HWND w = GetForegroundWindow();
-    if (!w || w == wnd || w == GetDesktopWindow() || w == GetShellWindow())
-        return false;
-    wchar_t name[128];
-    GetClassNameW(w, name, 128);
-    if (!wcscmp(name, L"WorkerW") || !wcscmp(name, L"Progman"))
-        return false;
-    MONITORINFO m{sizeof(m)};
-    GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &m);
-    RECT r{};
-    GetWindowRect(w, &r);
-    auto a = m.rcMonitor;
-    return r.left <= a.left && r.top <= a.top && r.right >= a.right && r.bottom >= a.bottom;
-}
 HWND centerWindow;
 bool liveCenter()
 {
@@ -866,12 +896,12 @@ void center(int p)
     W args = to_wstring(p) + L" --monitor " + to_wstring(GetCurrentProcessId());
     W path = centerDir + L"XiCenter.exe";
     if ((INT_PTR)ShellExecuteW(nullptr, L"open", path.c_str(), args.c_str(), centerDir.c_str(), SW_SHOW) <= 32)
-        MessageBoxW(wnd, L"无法打开 XiCenter.exe，请检查安装目录。", L"汐", MB_OK);
+        MessageBoxW(wnd, XiText::openError(), XiText::name(), MB_OK);
 }
 void notify(const wchar_t *msg)
 {
     ni.uFlags = NIF_INFO;
-    wcscpy_s(ni.szInfoTitle, L"汐");
+    wcscpy_s(ni.szInfoTitle, XiText::name());
     wcscpy_s(ni.szInfo, msg);
     Shell_NotifyIconW(NIM_MODIFY, &ni);
 }
@@ -927,12 +957,17 @@ void trafficWarning()
     tm0.tm_mday = 1;
     tm0.tm_isdst = -1;
     sqlite3_stmt *st = nullptr;
-    if (sqlite3_prepare_v2(db, "SELECT sum(rx+tx) FROM metrics WHERE t>=?", -1, &st, nullptr))
+    const auto from = mktime(&tm0);
+    ++tm0.tm_mon;
+    tm0.tm_isdst = -1;
+    const auto to = mktime(&tm0);
+    if (from < 0 || to <= from ||
+        sqlite3_prepare_v2(db, "SELECT sum(rx+tx) FROM metrics WHERE t>=? AND t<?", -1, &st, nullptr))
         return;
-    sqlite3_bind_int64(st, 1, mktime(&tm0));
-    if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int64(st, 0) >= cfg.limit * 1073741824LL)
+    if (sqlite3_bind_int64(st, 1, from) == SQLITE_OK && sqlite3_bind_int64(st, 2, to) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int64(st, 0) >= cfg.limit * 1073741824LL)
     {
-        notify(L"本月累计流量已达到设置的提醒阈值。");
+        notify(XiText::trafficLimit());
         save(L"LastAlertMonth", month);
     }
     sqlite3_finalize(st);
@@ -950,7 +985,7 @@ void addTray()
     HICON icon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_XI), IMAGE_ICON,
                                                GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
     ni.hIcon = icon ? icon : LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_XI));
-    wcscpy_s(ni.szTip, L"汐 · 单击打开统计中心，右键切换贴边模式");
+    wcscpy_s(ni.szTip, XiText::trayTip());
     if (!Shell_NotifyIconW(NIM_ADD, &ni))
         Shell_NotifyIconW(NIM_MODIFY, &ni);
     // Explorer copies the pixels. Release only our private, size-specific icon.
@@ -991,20 +1026,19 @@ void menu()
 {
     menuOpen = true;
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, 0, 10, L"统计中心");
-    AppendMenuW(m, 0, 11, L"设置");
+    AppendMenuW(m, 0, 10, XiText::statistics());
+    AppendMenuW(m, 0, 11, XiText::settings());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    const wchar_t *names[] = {L"横向悬浮窗", L"竖向贴边", L"完全贴边 · 细条"};
     for (int i = 0; i < 3; i++)
-        AppendMenuW(m, mode == i && !trayOnly ? MF_CHECKED : 0, i + 1, names[i]);
-    AppendMenuW(m, trayOnly ? MF_CHECKED : 0, 4, L"仅托盘");
+        AppendMenuW(m, mode == i && !trayOnly ? MF_CHECKED : 0, i + 1, XiText::modes[i]());
+    AppendMenuW(m, trayOnly ? MF_CHECKED : 0, 4, XiText::trayOnly());
     Taskbar::appendMenu(m);
-    AppendMenuW(m, 0, 5, paused ? L"继续统计" : L"暂停统计");
+    AppendMenuW(m, 0, 5, paused ? XiText::resume() : XiText::pause());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     if (storageBusy())
         for (UINT command : {1, 2, 3, 4, 5, 10, 11})
             EnableMenuItem(m, command, MF_BYCOMMAND | MF_GRAYED);
-    AppendMenuW(m, 0, 6, storageBusy() ? L"迁移完成后退出汐" : L"退出汐");
+    AppendMenuW(m, 0, 6, storageBusy() ? XiText::exitAfterMove() : XiText::exit());
     POINT p;
     GetCursorPos(&p);
     SetForegroundWindow(wnd);
@@ -1037,7 +1071,7 @@ void tick()
             Taskbar::update();
         return;
     }
-    auto hide = !trayOnly && cfg.hide && full();
+    bool hide = !trayOnly && cfg.hide && Taskbar::fullscreenCandidate(wnd);
     if (hide != hiddenFull)
     {
         hiddenFull = hide;
@@ -1048,22 +1082,22 @@ void tick()
     extrasTick();
     if (cfg.taskbar)
         Taskbar::update();
-    history[0][idx] = perf.cpu;
-    history[1][idx] = perf.ram;
+    history[0][idx] = max(0, perf.cpu);
+    history[1][idx] = max(0, perf.ram);
     history[2][idx] = min(100, int(perf.rx / 100000));
     idx = (idx + 1) % 36;
     if (!trayOnly && !hiddenFull && !dragging)
         Widget::render();
     if (cfg.remind && activeMs - reminded >= cfg.rest * 60000ULL)
     {
-        notify(L"已经持续使用一段时间，起来活动一下吧。");
+        notify(XiText::takeBreak());
         reminded = activeMs;
     }
     if (cfg.alert && perf.ram >= cfg.threshold && (!alerted || GetTickCount64() - alerted > 1800000))
     {
         alerted = GetTickCount64();
         event(L"内存达到提醒阈值");
-        notify(L"内存占用达到提醒阈值。");
+        notify(XiText::memoryAlert());
     }
 }
 void transition(bool &flag, bool value, const wchar_t *label)
@@ -1170,6 +1204,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_THEMECHANGED:
     case WM_SETTINGCHANGE:
+        if (msg == WM_SETTINGCHANGE) refreshLanguage();
         refreshTheme();
         if (cfg.taskbar)
             Taskbar::configure();
@@ -1214,11 +1249,11 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             tick();
         if (wp == 2)
             scheduleFlush();
-        if (wp == 2 && !inactive())
+        if (wp == 2 && needsFlush())
         {
             if (!flush())
-                notify(L"统计记录暂时无法保存，请检查磁盘空间。");
-            if (!testing)
+                notify(XiText::saveError());
+            else if (!testing && !inactive())
                 trafficWarning();
         }
         if (wp == 3)
@@ -1411,12 +1446,21 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             center(0);
         return 0;
     case reload:
-        if (!inactive())
+        // Language-only changes do not flush SQLite or reconfigure sensors.
+        if (wp == 1)
+        {
+            refreshLanguage();
+            layout(true);
+            if (cfg.taskbar)
+                Taskbar::configure();
+            return 0;
+        }
+        if (needsFlush())
             flush();
         configure();
         return 0;
     case flushMsg:
-        if (!inactive())
+        if (needsFlush())
             flush();
         return 0;
     case openMsg:
@@ -1439,7 +1483,7 @@ LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
         return TRUE;
     case WM_QUERYENDSESSION:
-        if (!inactive())
+        if (needsFlush())
             flush();
         return TRUE;
     case WM_ENDSESSION:
@@ -1470,15 +1514,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int)
     if (!wcscmp(args, L"--sensor-stream"))
         return sensors::stream();
     if (!wcscmp(args, L"--sensor-query"))
-        return sensors::query();
+        return sensors::query(true, xiTemp::Automatic, nullptr, true);
     if (!wcscmp(args, L"--sensor-live"))
         return sensors::query(false);
     if (!wcscmp(args, L"--network-sample") || !wcsncmp(args, L"--network-sample=", 17))
         return sampleTraffic(args);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    wchar_t path[MAX_PATH];
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    centerDir = path;
+    wchar_t path[32768];
+    DWORD length = GetModuleFileNameW(nullptr, path, _countof(path));
+    if (!length || length >= _countof(path)) return 2;
+    centerDir.assign(path, length);
     centerDir.resize(centerDir.find_last_of(L"\\/") + 1);
     testing = wcsstr(args, L"--bench") != nullptr;
     taskBenchmark = !wcscmp(args, L"--bench task");
@@ -1509,7 +1554,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int)
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(IDI_XI));
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     RegisterClassW(&wc);
-    wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, wc.lpszClassName, L"汐", WS_POPUP, 0, 0,
+    wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, wc.lpszClassName, XiText::name(), WS_POPUP, 0, 0,
                           100, 40, nullptr, nullptr, inst, nullptr);
     if (!wnd)
         return 4;
@@ -1542,7 +1587,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int)
         if (manual && (wcsstr(args, L"--center") || !opt(L"WelcomeDone")))
             center(0);
         else if (manual && trayOnly && opt(L"StartupHint", 1))
-            notify(L"汐已在后台运行。单击托盘图标查看统计，右键可调整显示方式。");
+            notify(XiText::startupHint());
     }
     else
     {
@@ -1625,7 +1670,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR args, int)
         WTSUnRegisterSessionNotification(wnd);
         Shell_NotifyIconW(NIM_DELETE, &ni);
     }
-    if (!inactive())
+    if (needsFlush())
         flush();
     event(L"停止监控");
     sqlite3_close(db);

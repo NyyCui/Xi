@@ -1,4 +1,5 @@
 #pragma once
+#include "language.h"
 // Included by the native monitor and the standalone hardware test.
 // All driver queries run either on one pool work item or in a demand-driven child.
 // Only the monitor thread touches configuration, SQLite and notifications.
@@ -9,7 +10,10 @@
 #include <d3dkmthk.h>
 #include <cstring>
 #include <cstdint>
+#include <map>
 #include "temperature.h"
+#include "cpu_shared.h"
+#include "cpu_external.h"
 
 namespace sensors
 {
@@ -24,6 +28,7 @@ struct Sample
     int vramMB = -1, capacityMB = -1, sharedMB = -1, diskTemp = -1;
     int gpuPowerTenths = -1, cpuFan = -1;
     int cpuSource = 0, sensorStatus = 0;
+    int gpuSource = 0, gpuVendor = 0;
     Disk disks[16];
     int count = 0;
 };
@@ -60,7 +65,7 @@ inline bool range(size_t size, unsigned offset, unsigned stride, unsigned count,
     return offset >= sizeof(SharedHead) && offset <= size && stride >= minimum &&
            stride <= 4096 && count <= 8192 && count <= (size - offset) / stride;
 }
-inline bool decodeShared(const BYTE *base, size_t size, int64_t now, Sample &v)
+inline bool decodeShared(const BYTE *base, size_t size, int64_t now, Sample &v, bool hasAdapter = false)
 {
     if (size < sizeof(SharedHead)) return false;
     SharedHead head;
@@ -72,6 +77,8 @@ inline bool decodeShared(const BYTE *base, size_t size, int64_t now, Sample &v)
 
     Sample candidate = v;
     int cpuRank = 0, gpuRank = 0;
+    unsigned firstGpu = UINT_MAX;
+    bool mixedGpu = false;
     for (unsigned i = 0; i < head.readingCount; ++i)
     {
         SensorValue r{};
@@ -83,20 +90,35 @@ inline bool decodeShared(const BYTE *base, size_t size, int64_t now, Sample &v)
         s.original[127] = '\0';
         bool cpu = !_strnicmp(s.original, "CPU [#", 6);
         bool gpu = !_strnicmp(s.original, "GPU [#", 6);
+        if (gpu)
+        {
+            if (firstGpu == UINT_MAX) firstGpu = r.sensor;
+            else if (r.sensor != firstGpu) mixedGpu = true;
+        }
         auto label = [&](const char *text) { return !_stricmp(r.original, text); };
         int value = int(r.value + .5);
-        if (r.type == 1 && value >= 1 && value <= 135 &&
+        if (r.type == 1 && r.value >= 1 && r.value <= 135 &&
             (strcmp(r.unit, "C") == 0 || strcmp(r.unit, "\xb0" "C") == 0 || strcmp(r.unit, "\xc2\xb0" "C") == 0))
         {
-            int rank = label("CPU Package") || label("CPU (Tctl/Tdie)") ? 3 :
-                       label("CPU Die (average)") || label("CPU (Tdie)") ? 2 : label("Core Max") ? 1 : 0;
+            // Individual cores can be the only exposed Intel sensors. Match
+            // exact core numbers, never "Distance to TjMAX", offsets or limits.
+            std::string_view name(r.original);
+            bool numbered = name.starts_with("Core ") && name.size() > 5 && name.size() <= 8 &&
+                            name.find_first_not_of("0123456789",5) == std::string_view::npos;
+            int rank = label("CPU Package") || label("CPU (Tctl/Tdie)") ? 4 :
+                       label("CPU Die (average)") || label("CPU (Tdie)") ? 3 :
+                       label("Core Max") || label("Core Temperatures") ? 2 : numbered ? 1 : 0;
             if (cpu && rank && rank >= cpuRank)
             {
                 candidate.cpuTemp = rank > cpuRank ? value : max(candidate.cpuTemp, value);
                 cpuRank = rank;
             }
-            if (gpu && label("GPU Temperature") && v.gpuTemp < 0)
-                candidate.gpuTemp = max(candidate.gpuTemp, value);
+            if (gpu && label("GPU Temperature") && v.gpuTemp < 0 && value > candidate.gpuTemp)
+            {
+                candidate.gpuTemp = value;
+                candidate.gpuSource = 3;
+                candidate.gpuVendor = 0; // the shared reading may belong to another adapter
+            }
         }
         if (r.type == 3 && !_stricmp(r.unit, "RPM"))
         {
@@ -116,13 +138,20 @@ inline bool decodeShared(const BYTE *base, size_t size, int64_t now, Sample &v)
             }
         }
     }
+    // Shared GPU indices cannot be matched reliably to WDDM LUIDs.
+    // Keep Windows' own fan/power values and label a shared maximum separately.
+    if (hasAdapter || mixedGpu)
+    {
+        candidate.fan = v.fan;
+        candidate.gpuWatts = v.gpuWatts;
+    }
     // Ignore a concurrent refresh or an owner marking its mapping inactive.
     if (memcmp(&head, base, sizeof(head)) != 0) return false;
     v = candidate;
     return true;
 }
 
-inline void shared(Sample &v)
+inline void shared(Sample &v, bool hasAdapter)
 {
     Handle map{OpenFileMappingW(FILE_MAP_READ, FALSE, L"Global\\HWiNFO_SENS_SM2")};
     if (!map) return;
@@ -130,7 +159,7 @@ inline void shared(Sample &v)
     if (!data) return;
     MEMORY_BASIC_INFORMATION info{};
     if (VirtualQuery(data, &info, sizeof(info)) && info.RegionSize <= 32 * 1024 * 1024)
-        decodeShared(data, info.RegionSize, time(nullptr), v);
+        decodeShared(data, info.RegionSize, time(nullptr), v, hasAdapter);
     UnmapViewOfFile(data);
 }
 
@@ -229,34 +258,19 @@ inline void storage(Sample &v)
     }
 }
 
-inline bool display(Sample &v, LUID &luid)
+#include "gpu_temperature.h"
+inline bool display(Sample &v, LUID &id, bool details, bool thermal = true, bool manual = false)
 {
-    DISPLAY_DEVICEW screen{sizeof(screen)};
-    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &screen, 0); ++i)
+    gpuSensor::Choice choice;
+    choice.attached(true,details,thermal,manual);
+    if (!choice.best.valid || (thermal && choice.best.temperature < 0))
+        choice.attached(false,details,thermal,manual);
+    if (manual && thermal && choice.best.temperature < 0)
     {
-        if (!(screen.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE)) continue;
-        D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME a{};
-        wcsncpy_s(a.DeviceName, screen.DeviceName, _TRUNCATE);
-        if (D3DKMTOpenAdapterFromGdiDisplayName(&a) < 0) return false;
-        luid = a.AdapterLuid;
-        D3DKMT_ADAPTER_PERFDATA p{};
-        D3DKMT_QUERYADAPTERINFO q{a.hAdapter, KMTQAITYPE_ADAPTERPERFDATA, &p, sizeof(p)};
-        if (D3DKMTQueryAdapterInfo(&q) >= 0)
-        {
-            if (p.Temperature >= 10 && p.Temperature <= 1350) v.gpuTemp = int((p.Temperature + 5) / 10);
-            if (p.FanRPM && p.FanRPM <= 30000) v.fan = int(p.FanRPM);
-            // WDDM reports tenths of a percentage, not watts.
-            if (p.Power && p.Power <= 2500) v.gpuPowerTenths = int(p.Power);
-        }
-        D3DKMT_SEGMENTSIZEINFO mem{};
-        D3DKMT_QUERYADAPTERINFO sizes{a.hAdapter, KMTQAITYPE_GETSEGMENTSIZE, &mem, sizeof(mem)};
-        if (D3DKMTQueryAdapterInfo(&sizes) >= 0 && mem.DedicatedVideoMemorySize)
-            v.capacityMB = int(mem.DedicatedVideoMemorySize >> 20);
-        D3DKMT_CLOSEADAPTER close{a.hAdapter};
-        (void)D3DKMTCloseAdapter(&close);
-        return true;
+        choice.allAdapters(details);
+        choice.complete(manual,gpuSensor::nvml);
     }
-    return false;
+    return choice.apply(v,id);
 }
 
 struct Counters
@@ -312,6 +326,10 @@ struct Counters
             if (!name || item.FmtValue.CStatus > 1 || !isfinite(value) || value < 0) continue;
             auto id = wcsstr(name, L"luid_");
             if (!id || _wcsnicmp(id, adapter, wcslen(adapter))) continue;
+            // The WDDM temperature query uses physical index 0 in a linked adapter.
+            auto physical = id + wcslen(adapter);
+            if (!_wcsnicmp(physical,L"phys_",5) &&
+                (physical[5] != L'0' || (physical[6] && physical[6] != L'_'))) continue;
             if (usage)
             {
                 auto engine = wcsstr(name, L"_eng_");
@@ -337,34 +355,92 @@ struct Counters
     }
 };
 
-// Mode 0 is shared memory only, 1 auto with ADL fallback, 2 forced ADL.
+// Only called in the command-line sensor helper. WMI and driver queries
+// share the same timeout, process lifecycle and one-at-a-time protocol.
+template<class Driver, class Monitor>
+inline xiTemp::Result probeCpu(int mode, bool amd, Driver &adl, Monitor monitor)
+{
+    using namespace xiTemp;
+    Result first{-1, Unsupported};
+    if (mode == AdlOnly) return amd ? adl.read() : first;
+    if (mode == Automatic && amd)
+    {
+        first = adl.read();
+        if (valid(first, mode)) return first;
+    }
+    if (mode == AutoShared || mode == Automatic || mode == LibreOnly || mode == OpenOnly)
+    {
+        auto reading = monitor(mode == LibreOnly || mode == OpenOnly ? mode : 0, mode == Automatic);
+        Result result{reading.cpu, Ready, reading.source};
+        if (valid(result, mode)) return result;
+    }
+    return first;
+}
+
+inline xiTemp::Result helperCpu(int mode, xiTemp::Adl &adl)
+{
+    return probeCpu(mode, xiTemp::amdCpu(), adl, xiExternal::monitor);
+}
+
+// Stop at the first valid reading. An explicit choice always stays pinned,
+// including when another provider is already present in the GPU snapshot.
+template<class Core, class AidaReader, class Extra>
+inline xiTemp::Result chooseCpu(int mode, int hw, Core core, AidaReader aida, Extra extra)
+{
+    using namespace xiTemp;
+    bool automatic = mode == AutoShared || mode == Automatic;
+    if ((automatic || mode == HwOnly) && hw > 0 && hw <= 135) return {hw, Ready, HwInfo};
+    if (automatic || mode == CoreOnly)
+        if (int c = core(); c > 0 && c <= 135) return {c, Ready, CoreTemp};
+    if (automatic || mode == AidaOnly)
+        if (int c = aida(); c > 0 && c <= 135) return {c, Ready, Aida};
+    if (needsHelper(mode))
+    {
+        auto result = extra(mode);
+        if (valid(result, mode)) return result;
+        return {-1, result.status == Ready ? NoReading : result.status};
+    }
+    return {-1, mode == Skip ? Off : NoReading};
+}
+
 inline void resolveCpu(Sample &v, int mode, xiTemp::Adl *local = nullptr)
 {
-    if (v.cpuTemp >= 0 && mode != 2)
-    {
-        v.cpuSource = 1;
-        v.sensorStatus = xiTemp::Ready;
-        if (!local) xiTemp::worker.stop();
-        return;
-    }
-    if (!mode) return;
-    auto result = local ? local->read() : xiTemp::worker.read();
+    bool used = false;
+    auto result = chooseCpu(mode, v.cpuTemp, xiExternal::coreTemp, xiShared::aida,
+        [&](int selected) -> xiTemp::Result {
+            if (local) return helperCpu(selected,*local);
+            // In the tray, do not launch a worker just to look for a missing app.
+            bool device = selected == xiTemp::AdlOnly ||
+                (selected == xiTemp::Automatic && (xiTemp::amdCpu() || xiExternal::hasPlatform()));
+            if (!device)
+            {
+                int wanted = selected == xiTemp::LibreOnly || selected == xiTemp::OpenOnly ? selected : 0;
+                if (!xiExternal::running(wanted)) return {-1, xiTemp::Unsupported};
+            }
+            used = true;
+            return xiTemp::worker.read(selected);
+        });
+    if (!local && !used) xiTemp::worker.stop();
     v.cpuTemp = result.cpu;
     v.sensorStatus = result.status;
-    v.cpuSource = result.status == xiTemp::Ready ? 2 : 0;
+    v.cpuSource = result.source;
 }
-inline Sample collect(bool gpu, bool temperatures, bool disks, bool details, int mode = 0, xiTemp::Adl *local = nullptr)
+inline Sample collect(bool gpu, bool temperatures, bool disks, bool details, int mode = 0,
+                      xiTemp::Adl *local = nullptr, bool gpuTemperature = true, bool manualGpu = false)
 {
     Sample v;
     LUID id{};
-    bool primary = display(v, id);
+    // A CPU-only taskbar reading should never wake the graphics adapter.
+    bool primary = (gpu || gpuTemperature || details) && display(v, id, details, gpuTemperature || details, manualGpu);
     Counters c;
     bool measure = (gpu || details) && c.start(gpu && primary, details);
     ULONGLONG start = GetTickCount64();
     if (temperatures || details)
     {
-        shared(v);
+        if (mode == xiTemp::HwOnly || mode == xiTemp::AutoShared || mode == xiTemp::Automatic ||
+            gpuTemperature || details) shared(v, primary);
         resolveCpu(v, mode, local);
+        if (!gpuTemperature && !details) { v.gpuTemp = -1; v.gpuSource = v.gpuVendor = 0; }
     }
     if (disks) storage(v);
     if (measure)
@@ -378,15 +454,19 @@ inline Sample collect(bool gpu, bool temperatures, bool disks, bool details, int
 
 // Small versioned, numeric-only reply. This path runs before the single-instance
 // lock, storage setup, input handling or the normal UI.
-inline int query(bool includeDisks = true, int mode = 0, xiTemp::Adl *local = nullptr)
+inline int query(bool includeDisks = true, int mode = xiTemp::Automatic, xiTemp::Adl *local = nullptr,
+                 bool manualGpu = false, bool temperatureOnly = false)
 {
     auto output = GetStdHandle(STD_OUTPUT_HANDLE);
     if (!output || output == INVALID_HANDLE_VALUE) return 1;
-    auto v = collect(true, true, includeDisks, true, mode, local);
+    Sample v;
+    if (mode == xiTemp::Skip) storage(v);
+    else v = collect(!temperatureOnly, true, includeDisks, !temperatureOnly, mode, local, true, manualGpu);
     char buf[2048];
-    int length = sprintf_s(buf, "XI3 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+    int length = sprintf_s(buf, "XI4 %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
         v.cpuLoad, v.cpuMHz, v.cpuTemp, v.cpuWatts, v.gpuLoad, v.gpuTemp, v.gpuWatts, v.fan,
-        v.vramMB, v.capacityMB, v.sharedMB, v.gpuPowerTenths, v.cpuFan, v.count, v.cpuSource, v.sensorStatus);
+        v.vramMB, v.capacityMB, v.sharedMB, v.gpuPowerTenths, v.cpuFan, v.count, v.cpuSource, v.sensorStatus,
+        v.gpuSource, v.gpuTemp < 0 ? 0 : v.gpuVendor);
     for (int i = 0; i < v.count; ++i)
     {
         auto &d = v.disks[i];
@@ -408,14 +488,26 @@ inline int stream()
     DWORD n;
     while (ReadFile(in, &cmd, 1, &n, nullptr) && n == 1)
     {
-        if (cmd == 'T')
+        if (cmd >= 'a' && cmd <= 'a' + xiTemp::AutoShared && xiTemp::needsHelper(cmd - 'a'))
         {
-            auto result = adl.read();
+            auto result = helperCpu(cmd - 'a', adl);
             if (!WriteFile(out, &result, sizeof(result), &n, nullptr) || n != sizeof(result)) return 2;
         }
-        else if (cmd >= '0' && cmd <= '5')
+        else if (cmd >= '0' && cmd <= '0' + xiTemp::Skip)
         {
-            if (query(cmd >= '3', (cmd - '0') % 3, &adl)) return 2;
+            if (query(false, cmd - '0', &adl)) return 2;
+        }
+        else if (cmd >= 'P' && cmd <= 'P' + xiTemp::AutoShared)
+        {
+            if (query(false, cmd - 'P', &adl, true)) return 2; // manual hardware details
+        }
+        else if (cmd >= 'k' && cmd <= 'k' + xiTemp::AutoShared)
+        {
+            if (query(false, cmd - 'k', &adl, false, true)) return 2; // settings, no load counters
+        }
+        else if (cmd == 'D')
+        {
+            if (query(true, xiTemp::Skip, &adl)) return 2;
         }
         else return 3;
     }
@@ -431,14 +523,29 @@ struct Peak
         cpu = max(cpu, v.cpuTemp);
         gpu = max(gpu, v.gpuTemp);
         if (includeDisk) disk = max(disk, v.diskTemp);
-        if (v.cpuTemp >= 0 || v.gpuTemp >= 0 || (includeDisk && v.diskTemp >= 0)) stamp = when;
+        stamp = max(stamp, when);
     }
 };
-inline Peak pending;
-inline bool historyEnabled = false, alertEnabled = false, benchmark = false;
+// A delayed flush or an in-flight sensor job can cross a minute (and
+// midnight). Attribute each peak to the minute when it was measured.
+inline std::map<time_t, Peak> pending;
+inline void record(const Sample &v, time_t when, bool includeDisk)
+{
+    if (when > 0 && (v.cpuTemp >= 0 || v.gpuTemp >= 0 || (includeDisk && v.diskTemp >= 0)))
+        pending[when / 60].add(v, when, includeDisk);
+}
+inline bool historyEnabled = false, alertEnabled = false, benchmark = false, wantGpuTemp = false;
 inline int limit = 85, flags = 0, cpuMode = 0;
 inline ULONGLONG nextSample = 0, nextDisk = 0, lastResult = 0, lastAlert = 0;
 inline unsigned generation = 0;
+inline void resetSampling()
+{
+    // Invalidate any still-running query from the old session. The worker
+    // retains ownership of its handles until it finishes.
+    ++generation;
+    nextSample = nextDisk = lastResult = 0;
+    latest = {};
+}
 inline bool schema(sqlite3 *connection)
 {
     return sqlite3_exec(connection, "CREATE TABLE IF NOT EXISTS thermal(t INTEGER PRIMARY KEY,cpu INTEGER,gpu INTEGER,disk INTEGER)",
@@ -448,22 +555,33 @@ inline bool schema(sqlite3 *connection)
 // commit; a missing reading is SQL NULL and never a fabricated zero.
 inline bool write(sqlite3 *connection)
 {
-    if (!historyEnabled || !pending.stamp) return true;
+    if (!historyEnabled || pending.empty()) return true;
     sqlite3_stmt *s = nullptr;
-    if (sqlite3_prepare_v2(connection, "INSERT OR REPLACE INTO thermal(t,cpu,gpu,disk) VALUES(?,?,?,?)",
-                           -1, &s, nullptr)) return false;
-    sqlite3_bind_int64(s, 1, pending.stamp);
-    int index = 2;
-    for (int value : {pending.cpu, pending.gpu, pending.disk})
+    // Two completions in the same second must not erase a valid sensor
+    // value with a missing one or replace a higher peak with a lower one.
+    if (sqlite3_prepare_v2(connection, "INSERT INTO thermal(t,cpu,gpu,disk) VALUES(?,?,?,?) "
+            "ON CONFLICT(t) DO UPDATE SET "
+            "cpu=CASE WHEN cpu IS NULL OR excluded.cpu>cpu THEN excluded.cpu ELSE cpu END,"
+            "gpu=CASE WHEN gpu IS NULL OR excluded.gpu>gpu THEN excluded.gpu ELSE gpu END,"
+            "disk=CASE WHEN disk IS NULL OR excluded.disk>disk THEN excluded.disk ELSE disk END",
+            -1, &s, nullptr)) return false;
+    bool ok = true;
+    for (const auto &[minute, peak] : pending)
     {
-        if (value >= 0) sqlite3_bind_int(s, index, value);
-        ++index;
+        ok = sqlite3_reset(s) == SQLITE_OK && sqlite3_bind_int64(s, 1, peak.stamp) == SQLITE_OK;
+        int index = 2;
+        for (int value : {peak.cpu, peak.gpu, peak.disk})
+        {
+            ok = ok && (value < 0 ? sqlite3_bind_null(s, index) : sqlite3_bind_int(s, index, value)) == SQLITE_OK;
+            ++index;
+        }
+        ok = ok && sqlite3_step(s) == SQLITE_DONE;
+        if (!ok) break;
     }
-    bool ok = sqlite3_step(s) == SQLITE_DONE;
     sqlite3_finalize(s);
     return ok;
 }
-inline void committed() { pending = {}; }
+inline void committed() { pending.clear(); }
 
 inline void configure(int taskbar, int taskTemperature = 0)
 {
@@ -471,17 +589,32 @@ inline void configure(int taskbar, int taskTemperature = 0)
     bool enabled = !testing && opt(L"SensorHistory") != 0;
     bool alert = !testing && opt(L"ThermalAlert") != 0;
     int threshold = clamp(opt(L"ThermalLimit", 85), 55, 105);
-    int source = opt(L"TempSource");
+    int source = opt(L"CpuTempSource", -1);
+    if (source < 0)
+    {
+        // Honor an explicit opt-out from the old two-switch panel.
+        source = opt(L"TempSource");
+        if ((source == 0 || source == xiTemp::Amd) && opt(L"EnhancedTemp", 1) == 0) source = xiTemp::AutoShared;
+    }
     bool wantCpu = enabled || alert || ((requested & 8) && taskTemperature != 2);
-    int mode = wantCpu && opt(L"EnhancedTemp") && source != 1 ? (source == 2 ? 2 : 1) : 0;
-    if (mode == cpuMode && flags == requested && enabled == historyEnabled && alert == alertEnabled && limit == threshold) return;
+    int mode = wantCpu ? xiTemp::modeFor(source, xiTemp::amdCpu()) : xiTemp::Skip;
+    bool gpuTemp = enabled || alert || ((requested & 8) && taskTemperature != 1);
+    if (mode == cpuMode && flags == requested && enabled == historyEnabled && alert == alertEnabled &&
+        limit == threshold && gpuTemp == wantGpuTemp) return;
+    if (wantGpuTemp != gpuTemp)
+    {
+        latest.gpuTemp = -1;
+        latest.gpuSource = latest.gpuVendor = 0;
+        wantGpuTemp = gpuTemp;
+    }
     if (mode != cpuMode)
     {
         latest.cpuTemp = -1;
+        latest.cpuSource = latest.sensorStatus = 0;
         cpuMode = mode;
     }
     flags = requested;
-    if (!enabled) pending = {};
+    if (!enabled) pending.clear();
     if (!alert || limit != threshold) lastAlert = 0;
     if (alert != alertEnabled || enabled != historyEnabled) nextDisk = 0;
     historyEnabled = enabled;
@@ -498,9 +631,14 @@ inline void checkAlert(const Sample &v, ULONGLONG now)
     if (peak < limit) return;
     const wchar_t *device = peak == v.cpuTemp ? L"CPU" : peak == v.gpuTemp ? L"GPU" : L"磁盘";
     wchar_t message[100];
-    swprintf_s(message, L"高温提醒 · %s %d°C，已达到设置的 %d°C。", device, peak, limit);
+    swprintf_s(message, XiText::temperatureAlert.zh, device, peak, limit);
     lastAlert = now;
     event(message);
+    if (XiText::english)
+    {
+        if (peak != v.cpuTemp && peak != v.gpuTemp) device = L"Disk";
+        swprintf_s(message, XiText::temperatureAlert.en, device, peak, limit);
+    }
     notify(message);
 }
 
@@ -509,7 +647,7 @@ inline void checkAlert(const Sample &v, ULONGLONG now)
 struct Job
 {
     LONG state = 0;
-    bool gpu = false, temperature = false, disks = false;
+    bool gpu = false, temperature = false, disks = false, gpuTemperature = false;
     int mode = 0;
     unsigned version = 0;
     ULONGLONG started = 0;
@@ -519,7 +657,7 @@ struct Job
 inline Job job;
 inline void CALLBACK run(PTP_CALLBACK_INSTANCE, void *)
 {
-    try { job.value = collect(job.gpu, job.temperature, job.disks, false, job.mode); }
+    try { job.value = collect(job.gpu, job.temperature, job.disks, false, job.mode, nullptr, job.gpuTemperature); }
     catch (...) { job.value = {}; }
     job.stamp = time(nullptr);
     InterlockedExchange(&job.state, 2);
@@ -527,7 +665,7 @@ inline void CALLBACK run(PTP_CALLBACK_INSTANCE, void *)
 inline void tick()
 {
     bool idle = (testing && !benchmark) || inactive() || !(flags || historyEnabled || alertEnabled);
-    if ((idle || !cpuMode) && InterlockedCompareExchange(&job.state, 0, 0) != 1) xiTemp::worker.stop();
+    if ((idle || !xiTemp::needsHelper(cpuMode)) && InterlockedCompareExchange(&job.state, 0, 0) != 1) xiTemp::worker.stop();
     if (idle)
     {
         if (InterlockedCompareExchange(&job.state, 0, 2) == 2) nextSample = 0;
@@ -541,13 +679,14 @@ inline void tick()
     {
         latest = job.value;
         lastResult = now;
-        if (historyEnabled) pending.add(latest, job.stamp, job.disks);
+        if (historyEnabled) record(latest, job.stamp, job.disks);
         checkAlert(latest, now);
     }
     if (now < nextSample) return;
     bool slow = cfg.low || perf.ac == 0;
     job.mode = cpuMode;
     job.gpu = (flags & 4) != 0;
+    job.gpuTemperature = wantGpuTemp;
     job.temperature = (flags & 8) || historyEnabled || alertEnabled;
     job.disks = (historyEnabled || alertEnabled) && now >= nextDisk;
     if (job.disks) nextDisk = now + (slow ? 60000 : 30000);

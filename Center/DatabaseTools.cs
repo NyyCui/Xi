@@ -18,10 +18,10 @@ public partial class App
             return value==null || value is DBNull ? 0 : Convert.ToInt64(value);
         }
         var names=new (string Table,string Label)[]{
-            ("usage","前台与键鼠"),("metrics","资源采样"),("process_image","进程信息"),("replay","性能回溯"),
-            ("link","网络连接"),("thermal","硬件温度"),("events","事件记录"),("keys","键位统计"),
-            ("app_key_source","键位来源"),("app_keys","应用键位统计"),
-            ("xi_hour","小时汇总"),("xi_day","每日汇总")};
+            ("usage",Loc.T("前台与键鼠")),("metrics",Loc.T("资源采样")),("process_image",Loc.T("进程信息")),("replay",Loc.T("性能回溯")),
+            ("link",Loc.T("网络连接")),("thermal",Loc.T("硬件温度")),("events",Loc.T("事件记录")),("keys",Loc.T("键位统计")),
+            ("app_key_source",Loc.T("键位来源")),("app_keys",Loc.T("应用键位统计")),
+            ("xi_hour",Loc.T("小时汇总")),("xi_day",Loc.T("每日汇总"))};
         var sizes=new Dictionary<string,long>();
         try
         {
@@ -57,10 +57,10 @@ public partial class App
                 Background=Brush(Dark?"202B3A":"F4F7FC")};
         }
         body.Children.Add(Columns([
-            Summary("数据库",Size(info.Bytes),Accent),
-            Summary("写入日志",Size(info.Wal),"9771E8"),
-            Summary("可复用空间",Size(info.Reusable),"1EAF9C"),
-            Summary("最早记录",info.First>0?Local(info.First).ToString("yyyy-MM-dd"):"暂无记录","DA9247")
+            Summary(Loc.T("数据库"),Size(info.Bytes),Accent),
+            Summary(Loc.T("写入日志"),Size(info.Wal),"9771E8"),
+            Summary(Loc.T("可复用空间"),Size(info.Reusable),"1EAF9C"),
+            Summary(Loc.T("最早记录"),info.First>0?Local(info.First).ToString("yyyy-MM-dd"):Loc.T("暂无记录"),"DA9247")
         ],4));
         bool sizes=info.Items.Count>0 && info.Items.All(x=>x.Bytes>=0);
         var details=Col(9);
@@ -85,7 +85,7 @@ public partial class App
             Cell(Label(name),bars?108:0);
             if(bars)
             {
-                var metric=fraction<0 ? (FrameworkElement)Label(sizes?"空间占比":"记录占比")
+                var metric=fraction<0 ? (FrameworkElement)Label(sizes?Loc.T("空间占比"):Loc.T("记录占比"))
                     : Pair(Meter(fraction,Accent,4),Label(fraction.ToString("0.#%"),true));
                 metric.VerticalAlignment=VerticalAlignment.Center;
                 Cell(metric,0);
@@ -94,21 +94,21 @@ public partial class App
             if(sizes)Cell(Label(bytes,true),tiny?76:100);
             return grid;
         }
-        details.Children.Add(Line("数据类别","记录数","空间"));
+        details.Children.Add(Line(Loc.T("数据类别"),Loc.T("记录数"),Loc.T("空间")));
         details.Children.Add(new Border {Height=1,Background=Brush(DetailLine)});
         foreach(var x in info.Items.OrderByDescending(x=>sizes?x.Bytes:x.Count))
             details.Children.Add(Line(x.Name,x.Count.ToString("N0"),sizes?Size(x.Bytes):"", (sizes?x.Bytes:x.Count)/(double)total));
-        details.Children.Add(HeatmapNote(sizes?"占比包含索引空间。":"当前系统未提供分表大小，按记录数排列。",Sub));
-        var list=SettingsFold($"存储明细   ·   {info.Items.Count} 类数据",details);
+        details.Children.Add(HeatmapNote(sizes?Loc.T("占比包含索引空间。"):Loc.T("当前系统未提供分表大小，按记录数排列。"),Sub));
+        var list=SettingsFold((Loc.English ? $"Storage  ·  {info.Items.Count} data types" : $"存储明细   ·   {info.Items.Count} 类数据"),details);
         list.IsExpanded=expanded;
         body.Children.Add(list);
         return body;
     }
     UIElement DatabasePanel()
     {
-        var status=HeatmapNote("本地存储用量",Sub);
-        var check=new Button{Content="查看用量"};
-        var refresh=new Button{Content="重建汇总"};
+        var status=HeatmapNote(Loc.T("本地存储用量"),Sub);
+        var check=new Button{Content=Loc.T("查看用量")};
+        var refresh=new Button{Content=Loc.T("重建汇总")};
         check.Style=(Style)Resources["AccentButtonStyle"];
         var results=new Border {Visibility=Visibility.Collapsed};
         Expander? breakdown=null;
@@ -118,7 +118,7 @@ public partial class App
             if(closed || moving || databaseTask is { IsCompleted:false })return;
             string folder=dir;
             check.IsEnabled=refresh.IsEnabled=false;
-            status.Text=rebuild?"正在重建汇总，原始记录保持不变…":"正在统计数据库占用…";
+            status.Text=rebuild?Loc.T("正在重建汇总，原始记录保持不变…"):Loc.T("正在统计数据库占用…");
             try
             {
                 var job=Task.Run(async ()=>
@@ -149,10 +149,10 @@ public partial class App
                 breakdown=(Expander)view.Children[1];
                 results.Child=view;
                 results.Visibility=Visibility.Visible;
-                check.Content="刷新用量";
-                status.Text=(rebuild?"汇总已重建。":"")+$"更新于 {DateTime.Now:HH:mm}";
+                check.Content=Loc.T("刷新用量");
+                status.Text=(rebuild?Loc.T("汇总已重建。"):"")+(Loc.English ? $"Updated at {DateTime.Now:HH:mm}" : $"更新于 {DateTime.Now:HH:mm}");
             }
-            catch(Exception){if(!closed && version==stamp)status.Text="读取或维护未完成。可稍后重试，原始记录仍保留。";}
+            catch(Exception){if(!closed && version==stamp)status.Text=Loc.T("读取或维护未完成。可稍后重试，原始记录仍保留。");}
             finally
             {
                 databaseTask=null;
@@ -161,7 +161,7 @@ public partial class App
         }
         check.Click+=async (_,_)=>await Inspect(false);
         refresh.Click+=async (_,_)=>await Inspect(true);
-        var note=HeatmapNote("重新计算小时和每日统计。",Sub);
+        var note=HeatmapNote(Loc.T("重新计算小时和每日统计。"),Sub);
         refresh.Style=(Style)Resources["SubtleButtonStyle"];
         var body = Col(10);
         body.Children.Add(Pair(status,check));

@@ -90,7 +90,9 @@ public partial class App
 
     void ReleaseCenter()
     {
+        FlushTaskbar();
         closed = true;
+        folderStop?.Cancel();
         StopLiveDashboard();
         readingHealth?.Cancel();
         version++;
@@ -104,6 +106,8 @@ public partial class App
     async Task LifetimeScenario()
     {
         var args = Environment.GetCommandLineArgs();
+        if (args.Contains("--language-sync") || args.Contains("--language-restore"))
+            await CheckLanguageSync(args.Contains("--language-restore"));
         if (args.Contains("--with-dialog"))
         {
             await AwaitPage();

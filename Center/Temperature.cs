@@ -9,154 +9,157 @@ public partial class App
     void OpenTemperatureSettings()
     {
         settingsSection = 2;
-        settingsQuery = "检测温度";
+        settingsQuery = Loc.T("检测温度");
         Go(11);
     }
 
-    readonly record struct CpuReading(int Degrees, int Source, int Status, DateTime Time);
+    readonly record struct CpuReading(int Degrees, int Source, int Status, DateTime Time,
+        int Gpu = -1, int GpuSource = 0, int GpuVendor = 0);
 
-    UIElement TemperaturePanel(bool expand = false) => TemperaturePanel(async trial =>
+    static string CpuOrigin(int source) => source switch
     {
-        var h = await ProbeHardware(true, false, trial);
-        return new CpuReading(h.CpuTemp, h.CpuSource, h.SensorStatus, h.Time);
-    }, () => File.Exists(System.IO.Path.Combine(Environment.SystemDirectory, "atiadlxx.dll")), expand);
+        1 => "HWiNFO", 2 => "AMD ADL", 3 => "Core Temp", 4 => "LibreHardwareMonitor",
+        5 => "Open Hardware Monitor", 6 => "AIDA64", 7 => "HP BIOS", 8 => "Dell Command | Monitor",
+        _ => Loc.T("暂无读数")
+    };
+    static string GpuBrand(int vendor) => vendor switch
+    {
+        0x10DE => "NVIDIA", 0x1002 => "AMD", 0x8086 => "Intel", _ => ""
+    };
+    static string GpuOrigin(int source, int vendor)
+    {
+        string brand = GpuBrand(vendor);
+        string windows = brand == "" ? "Windows" : brand + " · Windows";
+        return source switch
+        {
+            1 => windows, 2 => windows + " · " + Loc.T("其他显卡"),
+            3 => Loc.English ? "HWiNFO · Highest" : "HWiNFO · 最高温", 4 => "NVIDIA NVML", _ => Loc.T("暂无读数")
+        };
+    }
+
+    static string ProcessorVendor()
+    {
+        if (!System.Runtime.Intrinsics.X86.X86Base.IsSupported) return "";
+        var (_, b, c, d) = System.Runtime.Intrinsics.X86.X86Base.CpuId(0,0);
+        return (b,d,c) switch
+        {
+            (0x68747541,0x69746E65,0x444D4163) => "AMD",   // AuthenticAMD
+            (0x756E6547,0x49656E69,0x6C65746E) => "Intel", // GenuineIntel
+            _ => ""
+        };
+    }
+
+    UIElement TemperaturePanel(bool expand = false) => TemperaturePanel(async mode =>
+    {
+        var h = await Task.Run(() => ReadOnce(false, mode, temperaturesOnly: true));
+        return new CpuReading(h.CpuTemp, h.CpuSource, h.SensorStatus, h.Time, h.GpuTemp, h.GpuSource, h.GpuVendor);
+    }, ProcessorVendor(), expand);
 
     static string CpuReadingHint(int status, int source) => status switch
     {
-        4 => "驱动响应超时，请稍后重试。",
-        _ when source == 1 => "请在 HWiNFO 中开启传感器共享内存。",
-        _ when source == 0 => "可在「高级」中选择其他温度来源。",
-        2 => "当前设备不支持所选温度来源。",
-        5 => "缺少 AMD 显卡驱动组件。",
-        _ => "驱动未返回有效温度。"
+        4 => Loc.T("驱动响应超时，请稍后重试。"),
+        _ when source == 1 => Loc.T("请在 HWiNFO 中开启传感器共享内存。"),
+        _ when source == 0 => Loc.T("没有读到 CPU 温度。可打开 Core Temp，或在 HWiNFO 中开启共享内存。"),
+        _ when source == 7 => Loc.T("未找到共享读数。切回「自动选择」可同时检测设备传感器。"),
+        _ when source == 6 => Loc.T("请在 AIDA64 的「外部程序」中开启共享内存，勾选 CPU 封装或核心温度。"),
+        _ when source is 3 or 4 or 5 => Loc.English ? $"Check that {CpuOrigin(source)} is running and showing CPU temperatures."
+            : $"请确认 {CpuOrigin(source)} 正在运行，且能显示 CPU 温度。",
+        2 => Loc.T("当前设备不支持所选温度来源。"),
+        5 => Loc.T("缺少 AMD 显卡驱动组件。"),
+        _ => Loc.T("驱动未返回有效温度。")
     };
 
     // User-initiated checks are separate from history and live monitoring.
     // The panel never schedules polling, including when hidden by settings search.
-    UIElement TemperaturePanel(Func<bool, Task<CpuReading>> probe, Func<bool> hasAdl, bool expand = false)
+    UIElement TemperaturePanel(Func<int, Task<CpuReading>> probe, string vendor, bool expand = false)
     {
         int token = version;
-        var title = SettingTitle("\uE9CA", "CPU 温度");
-        var check = new Button { Content = "检测温度", MinWidth = 94 };
-        AutomationProperties.SetName(check, "检测 CPU 温度");
+        bool amd = vendor == "AMD";
+        int[] sources = amd ? [0,1,2,3,4,5,6,7] : [0,1,3,4,5,6,7];
+        var title = SettingTitle("\uE9CA", Loc.T("硬件温度"));
+        var check = new Button { Content = Loc.T("检测温度"), MinWidth = 94 };
+        AutomationProperties.SetName(check, Loc.T("检测 CPU 和 GPU 温度"));
         var choice = new ComboBox
         {
-            ItemsSource = new[] { "自动选择", "仅 HWiNFO", "仅 AMD ADL" },
-            MinWidth = tiny ? 128 : 166
+            ItemsSource = sources.Select(id => id switch
+            {
+                0 => Loc.T("自动选择"), 7 => Loc.T("仅共享读数"), _ => CpuOrigin(id)
+            }).ToArray(),
+            MinWidth = 200, HorizontalAlignment = HorizontalAlignment.Right
         };
-        var enhanced = new ToggleSwitch { OnContent = "开", OffContent = "关", MinWidth = 82 };
-        AutomationProperties.SetName(choice, "CPU 温度来源");
-        AutomationProperties.SetName(enhanced, "增强读取");
-        var help = SensorNote("");
+        int Selected() => choice.SelectedIndex >= 0 ? sources[choice.SelectedIndex] : 0;
+        AutomationProperties.SetName(choice, Loc.T("CPU 温度来源"));
         var origin = SensorNote("");
-        var controls = Col(5);
-        controls.Children.Add(Text("增强读取", 14, true));
-        controls.Children.Add(help);
-        var trial = new Button { Content = "试读 AMD ADL", VerticalAlignment = VerticalAlignment.Center };
-        ToolTipService.SetToolTip(trial, "仅检测一次，不更改温度来源");
-        var use = new Button { Content = "开启增强读取", Style = (Style)Resources["AccentButtonStyle"] };
-        var reading = Text("", 24, true, Accent);
-        var caption = Text("", 13, true);
+        var reading = Text("—", 23, true, Accent);
+        AutomationProperties.SetAutomationId(reading, "CpuTemperature");
+        var gpuReading = Text("—", 23, true, Dark ? "69DEC3" : "007B65");
+        var gpuOrigin = SensorNote("");
+        var caption = SensorNote("");
         var detail = SensorNote("");
-        var details = Col(4);
-        details.VerticalAlignment = VerticalAlignment.Center;
-        details.Children.Add(caption);
-        details.Children.Add(detail);
-        var area = Col(9);
-        if (tiny)
+        Border Tile(string label, TextBlock number, TextBlock origin)
         {
-            area.Children.Add(reading);
-            area.Children.Add(details);
-            area.Children.Add(use);
+            var lines = Col(3);
+            lines.Children.Add(Text(label,12,true,Sub));
+            lines.Children.Add(number);
+            lines.Children.Add(origin);
+            return new Border
+            {
+                Child=lines, CornerRadius = new CornerRadius(9), Padding = new Thickness(14,11,14,12),
+                Background = Brush(Dark ? "202F42" : "F2F7FF")
+            };
         }
-        else area.Children.Add(Pair(Leading(reading, details), use));
-        var result = new Border
-        {
-            CornerRadius = new CornerRadius(8), Padding = new Thickness(14, 12, 14, 12),
-            Background = Brush(Dark ? "1F2D40" : "F2F7FF"), Child = area, Visibility = Visibility.Collapsed
-        };
+        var area = Col(8);
+        area.Children.Add(Columns([Tile(vendor == "" ? "CPU" : vendor + " CPU",reading,origin),
+            Tile("GPU",gpuReading,gpuOrigin)],2,true));
+        area.Children.Add(caption);
+        area.Children.Add(detail);
+        var result = new Border { Child=area, Visibility=Visibility.Collapsed };
         AutomationProperties.SetLiveSetting(result, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         bool changing = false, busy = false;
         bool Current() => !moving && !closed && version == token;
 
         void UpdateControls()
         {
-            bool auto = choice.SelectedIndex == 0;
-            check.IsEnabled = choice.IsEnabled = trial.IsEnabled = !busy;
-            enhanced.IsEnabled = !busy && choice.SelectedIndex != 1;
-            trial.Visibility = auto && !enhanced.IsOn ? Visibility.Visible : Visibility.Collapsed;
-            check.Content = busy ? "检测中…" : "检测温度";
-            help.Text = choice.SelectedIndex switch
-            {
-                1 => "切回自动选择后可开启。",
-                2 => "关闭后会切回自动选择。",
-                _ => ""
-            };
-            help.Visibility = help.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            ToolTipService.SetToolTip(controls,"自动检测未读到温度时，尝试从硬件驱动读取。");
+            check.IsEnabled = choice.IsEnabled = !busy;
+            check.Content = busy ? Loc.T("检测中…") : Loc.T("检测温度");
         }
 
         void Sync()
         {
             changing = true;
-            int source = Math.Clamp(Opt("TempSource"), 0, 2);
-            bool enabled = Opt("EnhancedTemp") != 0;
-            choice.SelectedIndex = source == 2 && !enabled ? 0 : source;
-            enhanced.IsOn = source != 1 && enabled;
-            UpdateControls();
+            choice.SelectedIndex = Math.Max(0, Array.IndexOf(sources, CpuPreference));
             changing = false;
         }
 
-        void Apply(int source, bool enable)
-        {
-            if (!Current() || changing || busy) return;
-            // Persist a usable combination even if one of the writes fails.
-            if (enable && Opt("EnhancedTemp") == 0) Save("EnhancedTemp", 1);
-            if (source != 2 || Opt("EnhancedTemp") != 0)
-            {
-                if (source != Opt("TempSource")) Save("TempSource", source);
-                if (!enable && Opt("TempSource") != 2 && Opt("EnhancedTemp") != 0) Save("EnhancedTemp", 0);
-            }
-            Sync();
-            result.Visibility = Visibility.Collapsed;
-            origin.Visibility = Visibility.Collapsed;
-        }
-
-        async Task Read(bool tryAmd)
+        async Task Read()
         {
             if (busy || !Current()) return;
             busy = true;
             UpdateControls();
-            use.Visibility = Visibility.Collapsed;
             try
             {
-                var sample = await probe(tryAmd);
+                var sample = await probe(ProbeMode(Selected(), amd));
                 if (!Current()) return;
-                if (!tryAmd && sample.Degrees < 0 && choice.SelectedIndex == 0 && !enhanced.IsOn && hasAdl())
-                {
-                    tryAmd = true;
-                    sample = await probe(true);
-                    if (!Current()) return;
-                }
-                bool valid = sample.Degrees >= 0 && sample.Source is 1 or 2;
+                bool valid = sample.Degrees is > 0 and <= 135 && sample.Source is >= 1 and <= 8 && sample.Status == 1;
                 reading.Text = valid ? Temp(sample.Degrees) : "—";
-                string source = sample.Source == 2 ? "AMD ADL" : "HWiNFO";
-                caption.Text = valid ? (tryAmd ? "增强读取可用" : $"检测于 {sample.Time:HH:mm:ss}") : "暂未读到温度";
-                origin.Text = valid ? $"本次来源  ·  {source}" : "";
-                origin.Visibility = valid ? Visibility.Visible : Visibility.Collapsed;
+                gpuReading.Text = Temp(sample.Gpu);
+                gpuOrigin.Text = GpuOrigin(sample.GpuSource,sample.GpuVendor);
+                caption.Text = Loc.English ? $"Checked at {sample.Time:HH:mm:ss}" : $"检测于 {sample.Time:HH:mm:ss}";
+                origin.Text = CpuOrigin(valid ? sample.Source : 0);
+                origin.Visibility = Visibility.Visible;
                 detail.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
-                detail.Text = valid ? "" : CpuReadingHint(sample.Status, choice.SelectedIndex);
-                if (tryAmd && valid && sample.Source == 2) use.Visibility = Visibility.Visible;
+                detail.Text = valid ? "" : CpuReadingHint(sample.Status, Selected());
             }
             catch (Exception e)
             {
                 if (!Current()) return;
-                reading.Text = "—";
-                caption.Text = "温度检测未完成";
+                reading.Text = gpuReading.Text = "—";
+                gpuOrigin.Text = "";
+                caption.Text = Loc.T("温度检测未完成");
                 origin.Visibility = Visibility.Collapsed;
                 detail.Visibility = Visibility.Visible;
                 detail.Text = e is OperationCanceledException or TimeoutException
-                    ? "本次检测超时，请稍后重试。" : "请检查汐的程序文件是否完整，再试一次。";
+                    ? Loc.T("本次检测超时，请稍后重试。") : Loc.T("请检查汐的程序文件是否完整，再试一次。");
             }
             finally
             {
@@ -172,33 +175,28 @@ public partial class App
         Sync();
         choice.SelectionChanged += (_, _) =>
         {
-            int selected = choice.SelectedIndex;
-            if (selected >= 0) Apply(selected, selected == 2 || (selected == 0 && enhanced.IsOn));
+            if (!Current() || changing || busy || choice.SelectedIndex < 0) return;
+            if (Selected() != CpuPreference) Save("CpuTempSource", Selected());
+            Sync();
+            result.Visibility = Visibility.Collapsed;
         };
-        enhanced.Toggled += (_, _) => Apply(enhanced.IsOn ? choice.SelectedIndex : 0, enhanced.IsOn);
-        check.Click += async (_, _) => await Read(false);
-        trial.Click += async (_, _) => await Read(true);
-        use.Click += (_, _) =>
-        {
-            Apply(0, true);
-            if (!enhanced.IsOn) return;
-            use.Visibility = Visibility.Collapsed;
-            caption.Text = "已开启增强读取";
-            origin.Visibility = Visibility.Visible;
-            result.Visibility = Visibility.Visible;
-        };
+        check.Click += async (_, _) => await Read();
         var stack = Col(12);
-        if (tiny) { stack.Children.Add(title); stack.Children.Add(check); }
+        if (tiny && Loc.English) { stack.Children.Add(title); stack.Children.Add(check); }
         else stack.Children.Add(Pair(title, check));
-        stack.Children.Add(Pair(controls, enhanced));
         stack.Children.Add(result);
         var options = Col(8);
         origin.Visibility = Visibility.Collapsed;
-        options.Children.Add(Pair(Text("温度来源"), choice));
-        options.Children.Add(SensorNote("自动选择优先读取 HWiNFO 共享内存，增强读取使用 AMD ADL。"));
-        options.Children.Add(origin);
-        options.Children.Add(trial);
-        var advanced = SettingsFold("高级", options);
+        var sourceLabel = Text(Loc.T("CPU 温度来源"));
+        if (tiny)
+        {
+            choice.HorizontalAlignment = HorizontalAlignment.Stretch;
+            options.Children.Add(sourceLabel);
+            options.Children.Add(choice);
+        }
+        else options.Children.Add(Pair(sourceLabel, choice));
+        options.Children.Add(SensorNote(Loc.T("任务栏、实时监控和温度历史使用同一来源。")));
+        var advanced = SettingsFold(Loc.T("高级"), options);
         advanced.IsExpanded = expand;
         stack.Children.Add(advanced);
         return Panel("", stack);

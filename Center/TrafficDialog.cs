@@ -6,34 +6,34 @@ namespace Xi;
 
 public partial class App
 {
-    async void Attributed()
+    async void Attributed(DateTime from,DateTime until)
     {
         if (closed || moving || openDialog != null) return;
-        try { await ShowTraffic(start, end < DateTime.Now ? end : DateTime.Now); }
+        try { await ShowTraffic(from, until < DateTime.Now ? until : DateTime.Now); }
         catch (Exception e) when (e is COMException or InvalidOperationException)
         {
-            if (!closed && !exitPending) Info("应用流量", Text("暂时无法显示流量记录，请稍后重试。"));
+            if (!closed && !exitPending) Info(Loc.T("应用流量"), Text(Loc.T("暂时无法显示流量记录，请稍后重试。")));
         }
     }
 
     async Task ShowTraffic(DateTime from, DateTime until, TrafficReport? fixture = null, string? captureId = null)
     {
-        var (dialog, layout, close) = DialogFrame("应用流量");
+        var (dialog, layout, close) = DialogFrame(Loc.T("应用流量"));
         var badge = new Border
         {
             Child = Icon("\uE839", 19, Accent), Width = 39, Height = 39,
             CornerRadius = new CornerRadius(11), Background = Brush(Dark ? "2B435F" : "EBF3FF")
         };
         var labels = Col(2);
-        labels.Children.Add(Text("应用流量", 20, true));
-        var range = Text("当前网络  ·  " + TrafficWindow(from, until), 12, false, Sub);
+        labels.Children.Add(Text(Loc.T("应用流量"), 20, true));
+        var range = Text(Loc.T("当前网络  ·  ") + TrafficWindow(from, until), 12, false, Sub);
         range.TextWrapping = TextWrapping.Wrap;
         labels.Children.Add(range);
         var header = Pair(Leading(badge, labels), close);
         layout.Children.Add(header);
 
         var busy = new ProgressRing { IsActive = true, Width = 22, Height = 22 };
-        var wait = Row(busy, Text("正在读取流量记录…", 14, false, Sub));
+        var wait = Row(busy, Text(Loc.T("正在读取流量记录…"), 14, false, Sub));
         wait.Margin = new Thickness(24, 18, 0, 30);
         var viewer = new ScrollViewer
         {
@@ -43,7 +43,7 @@ public partial class App
         Grid.SetRow(viewer, 1);
         layout.Children.Add(viewer);
 
-        var origin = Text("来自 Windows 网络历史，统计范围可能与汐的采样不同。", 12, false, Sub);
+        var origin = Text(Loc.T("来自 Windows 网络历史，统计范围可能与汐的采样不同。"), 12, false, Sub);
         origin.TextWrapping = TextWrapping.Wrap;
         var footer = Leading(Icon("\uE946", 14, Sub), origin);
         footer.BorderThickness = new Thickness(0, 1, 0, 0);

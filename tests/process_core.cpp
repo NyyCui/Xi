@@ -146,8 +146,11 @@ void heatTest()
     expect(6, 4, "paused input ignored");
     simulatedMs = midnight - 200;
     key('P'); key('P',RI_KEY_BREAK);
-    check(sql("CREATE TRIGGER retry BEFORE INSERT ON usage BEGIN SELECT RAISE(ABORT,'busy'); END;") &&
+    // A full disk or I/O error can roll the whole transaction back inside sqlite3_step.
+    // No later row may then escape into an implicit transaction before we retry.
+    check(sql("CREATE TRIGGER retry BEFORE INSERT ON usage BEGIN SELECT RAISE(ROLLBACK,'busy'); END;") &&
         !flush() && sql("DROP TRIGGER retry"), "midnight rollback");
+    expect(6, 4, "automatic rollback must stop the entire write batch");
     simulatedMs = midnight + 300;
     key('N'); key('N',RI_KEY_BREAK);
     addDuration(simulatedMs,500);
@@ -292,7 +295,9 @@ void run()
     pendingMetrics[{60,0,false}].cpu.add(0,3601);
     check(!flush() && scalar("SELECT COUNT(*) FROM process_image") == 0, "atomic failed flush");
     check(pendingMetrics.size()==2 && scalar("SELECT COUNT(*) FROM metrics")==1,"pending stats on rollback");
-    check(sql("DROP TRIGGER block_usage") && flush(), "retry");
+    check(paused && needsFlush() && sql("DROP TRIGGER block_usage"), "paused with pending retry");
+    proc(nullptr, flushMsg, 0, 0);
+    check(!needsFlush(), "retry while paused must leave no outstanding data");
     check(pendingMetrics.empty() && scalar("SELECT count(*) FROM metrics")==3 &&
           scalar("SELECT count(*) FROM metrics WHERE t=3599 AND cpu_sum=212 AND cpu_n=3 AND cpu_min=12 AND cpu_max=100 AND cpu_at=3596 AND ram_n=1 AND battery_n=0")==1 &&
           scalar("SELECT count(*) FROM metrics WHERE t=3601 AND cpu_n=1 AND cpu_max=0 AND ram_n=0")==1 &&
@@ -437,10 +442,36 @@ void displayTest()
     DeleteFileW(scratch);
 }
 
+void intervalTest()
+{
+    prevTick = 0;
+    check(beginInterval(100) == 0 && sampleCpu(15, 20, 30) == -1, "prime CPU");
+    check(beginInterval(10100) == 10000 && sampleCpu(20, 30, 40) == 75, "normal CPU interval");
+    check(sampleCpu(21, 22, 41) == -1, "counter rollback is not a CPU peak");
+    check(sampleCpu(0, 0, 0) == -1 && sampleCpu(11, 35, 50) == -1, "failed sample invalidates CPU baseline");
+    Activity::since = 90;
+    Activity::logged = true;
+    replay::previous.tick = 98;
+    sensors::latest.cpuTemp = 52;
+    sensors::nextSample = 50000;
+    adapters[1] = {500, 600, false};
+    wasUp = 1;
+    check(beginInterval(30100) == 0 && sampleCpu(12, 38, 52) == -1, "resume gap cannot accrue duration");
+    check(!Activity::since && !Activity::logged && !replay::previous.tick &&
+          sensors::latest.cpuTemp == -1 && !sensors::nextSample && adapters.empty() && wasUp == -1,
+          "resume resets alerts, snapshots, sensors and link baselines");
+    Activity::since = 30100;
+    prevTick = 0;
+    check(beginInterval(31000) == 0 && !Activity::since, "short lock breaks sustained CPU interval");
+    prevTick = 0;
+    puts("PASS CPU counter rollback, missed suspend, restart and short lock");
+}
+
 int main(int argc, char **argv)
 {
     try
     {
+        intervalTest();
         heatTest();
         if (argc == 2 && string(argv[1]) == "--heat-only")
             return 0;

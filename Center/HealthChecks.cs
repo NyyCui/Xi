@@ -124,6 +124,14 @@ public partial class App
         query.ExecuteNonQuery();
         try
         {
+            bool touched = false;
+            try
+            {
+                await DetailQuery(_ => touched = true, new CancellationToken(canceled: true));
+                throw new Exception("Canceled detail read was not skipped");
+            }
+            catch (OperationCanceledException) { }
+            Require(!touched, "queued detail cancellation");
             var points = await DetailQuery(db => HealthPoints(db,t));
             Require(points.Select(i => i.Stamp).SequenceEqual(new long[] { t-5, t-300, t+300 }),"nearest replay and bounds");
 

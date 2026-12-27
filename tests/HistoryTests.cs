@@ -21,6 +21,32 @@ Exec("""
  CREATE INDEX ut ON usage(t);CREATE INDEX mt ON metrics(t);
  CREATE TEMP TABLE series AS WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<99999) SELECT n FROM seq;
  """);
+// Exercise recovery with only a few synthetic rows before the volume test.
+Exec($"INSERT INTO usage(rowid,t,app,ms,k,l,r,mid,entries) VALUES(4000000001,{epoch},'sample.exe',123,3,0,1,0,0)");
+Exec($"INSERT INTO metrics VALUES({epoch},20,50,null,null,10,5,null,80,1,60000)");
+HistoryIndex.Build(db,default);
+Require(HistoryIndex.Ready(db) && Scalar("SELECT sum(ms) FROM xi_day")==123,"sparse row IDs");
+foreach(string fault in new[]{"DELETE FROM xi_checkpoint", "UPDATE xi_checkpoint SET m=NULL",
+    "UPDATE xi_checkpoint SET zone='changed'", "DELETE FROM xi_day", "DROP TABLE xi_hour",
+    "DROP TABLE xi_day; CREATE TABLE xi_day(t INTEGER PRIMARY KEY,net_n INTEGER)"})
+{
+    Exec(fault);
+    Require(!HistoryIndex.Ready(db),"invalid index accepted: "+fault);
+    HistoryIndex.Build(db,default);
+    Require(HistoryIndex.Ready(db) && Scalar("SELECT sum(ms) FROM xi_day")==123 &&
+        Scalar("SELECT sum(clicks) FROM xi_hour")==1 && Scalar("SELECT sum(net_n) FROM xi_day")==0,
+        "failed to rebuild: "+fault);
+}
+Exec("DELETE FROM usage; DELETE FROM metrics");
+HistoryIndex.Build(db,default);
+Require(HistoryIndex.Ready(db) && Scalar("SELECT count(*) FROM xi_day")==0,"empty source reset");
+using (var cancelled = new CancellationTokenSource())
+{
+    cancelled.Cancel();
+    try { HistoryIndex.Build(db,cancelled.Token); throw new Exception("cancelled rebuild ran"); }
+    catch(OperationCanceledException) { }
+}
+Console.WriteLine("PASS sparse row IDs, missing or incompatible rollups, checkpoint recovery and cancellation");
 long previous=0,prevMetrics=0;
 foreach(var (years,target) in new[]{(3,6000000L),(5,10000000L)})
 {

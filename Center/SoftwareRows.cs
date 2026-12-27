@@ -19,11 +19,11 @@ public partial class App
     }
     static string PreciseTime(long ms) => ms switch
     {
-        0 => "0 秒",
-        < 1000 => "< 1 秒",
-        < 60000 => $"{ms / 1000} 秒",
-        < 3600000 => $"{ms / 60000} 分 {ms / 1000 % 60} 秒",
-        _ => $"{ms / 3600000} 时 {ms / 60000 % 60} 分 {ms / 1000 % 60} 秒"
+        0 => Loc.T("0 秒"),
+        < 1000 => Loc.T("< 1 秒"),
+        < 60000 => (Loc.English ? $"{ms / 1000}s" : $"{ms / 1000} 秒"),
+        < 3600000 => (Loc.English ? $"{ms / 60000}m {ms / 1000 % 60}s" : $"{ms / 60000} 分 {ms / 1000 % 60} 秒"),
+        _ => (Loc.English ? $"{ms / 3600000}h {ms / 60000 % 60}m {ms / 1000 % 60}s" : $"{ms / 3600000} 时 {ms / 60000 % 60} 分 {ms / 1000 % 60} 秒")
     };
 
     Grid SoftwareLine(Software product, string subtitle, string value, int size = 28)
@@ -61,8 +61,8 @@ public partial class App
             toggle.Resources["ToggleButtonBackground" + state] = Brush(Dark ? "2E405B" : "E7F0FE");
             toggle.Resources["ToggleButtonForeground" + state] = Brush(Dark ? "F1F5FF" : "182B45");
         }
-        AutomationProperties.SetName(toggle, name + "，进程明细");
-        ToolTipService.SetToolTip(toggle, name + " · 展开或收起明细");
+        AutomationProperties.SetName(toggle, name + Loc.T("，进程明细"));
+        ToolTipService.SetToolTip(toggle, name + Loc.T(" · 展开或收起明细"));
         if (test && page == 3 && sampleToggle == null) sampleToggle = toggle;
         toggle.Checked += (sender, _) =>
         {
@@ -92,8 +92,8 @@ public partial class App
     {
         if (!a.Product.Title.Equals(a.Members[0].Image.Exe, StringComparison.OrdinalIgnoreCase)) return a.Subtitle;
         var directory = System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(a.Product.Path));
-        var source = string.IsNullOrEmpty(directory) ? "未识别软件" : "所在目录 · " + directory;
-        return a.Members.Count > 1 ? source + "  ·  " + a.Members.Count + " 项明细" : source;
+        var source = string.IsNullOrEmpty(directory) ? Loc.T("未识别软件") : Loc.T("所在目录 · ") + directory;
+        return a.Members.Count > 1 ? source + "  ·  " + a.Members.Count + Loc.T(" 项明细") : source;
     }
 
     UIElement Batch<T>(IReadOnlyList<T> values, int limit, Func<T, int, UIElement> render)
@@ -106,7 +106,7 @@ public partial class App
             int end = Math.Min(values.Count, next + limit);
             for (; next < end; next++) target.Children.Add(render(values[next], next));
             if (next >= values.Count) return;
-            var more = new Button { Content = Text($"加载更多  ·  还有 {values.Count - next} 项", 13, false, Accent),
+            var more = new Button { Content = Text((Loc.English ? $"Load more · {values.Count - next} left" : $"加载更多  ·  还有 {values.Count - next} 项"), 13, false, Accent),
                 Style = (Style)Resources["SubtleButtonStyle"] };
             more.Click += (sender, _) =>
             {
@@ -118,47 +118,18 @@ public partial class App
         return list;
     }
 
-    UIElement Ranking(string filter = "")
+    UIElement Ranking()
     {
-        sampleToggle = null;
-        bool compactList = page == 0;
-        var shown = compactList ? apps.Where(a => a.Ms > 0).Take(4).ToList() : apps;
-        if (filter.Length > 0)
-        {
-            bool Match(string s) => s.Contains(filter, StringComparison.OrdinalIgnoreCase);
-            shown = shown.Where(a => Match(a.Product.Title) || Match(a.Category.Name)
-                || a.Members.Any(m => Match(m.Image.Exe))).ToList();
-            if (shown.Count == 0) return Empty("没有匹配的软件，请尝试其他关键词。");
-        }
-        if (shown.Count == 0) return Empty("使用应用后将在这里显示排名");
-        return Batch(shown, 24, (a, i) =>
+        var shown = apps.Where(a => a.Ms > 0).Take(4).ToList();
+        if (shown.Count == 0) return Empty(Loc.T("使用应用后将在这里显示排名"));
+        return Batch(shown, 4, (a, i) =>
         {
             var body = Col(5);
-            var subtitle = compactList ? UsageLabel(a) : a.Category.Name + "  ·  " + UsageLabel(a);
-            var summary = SoftwareLine(a.Product, subtitle, Time(a.Ms), compactList ? 25 : 30);
-            body.Children.Add(summary);
-            var meter = Meter(a.Ms * 1d / Math.Max(1, apps[0].Ms), colors[i % colors.Length], 4);
-            meter.Margin = new Thickness(compactList ? 36 : 41, 0, 0, 0);
+            body.Children.Add(SoftwareLine(a.Product, UsageLabel(a), Time(a.Ms), 25));
+            var meter = Meter(a.Ms * 1d / Math.Max(1, shown[0].Ms), colors[i % colors.Length], 4);
+            meter.Margin = new Thickness(36, 0, 0, 0);
             body.Children.Add(meter);
-            string label = a.Product.Title + " · " + PreciseTime(a.Ms);
-            if (compactList) return SoftwareButton(body, label, () => AppInfo(a));
-            return Disclosure(body, label, () =>
-            {
-                var detail = Col(10);
-                detail.Children.Add(Kv("键盘 / 点击", $"{a.Keys:N0} / {a.Clicks:N0}"));
-                detail.Children.Add(Kv("切入前台", $"{a.Entries:N0} 次"));
-                if (a.Product != SoftwareCatalog.Unknown)
-                {
-                    var edit = Btn(Row(Icon("\uE8EC", 14, Sub), Text("修改分类", 13)), () => EditCategory(a));
-                    var limit = UsageLimitButton(a);
-                    edit.HorizontalAlignment = limit.HorizontalAlignment = HorizontalAlignment.Stretch;
-                    edit.HorizontalContentAlignment = limit.HorizontalContentAlignment = HorizontalAlignment.Center;
-                    detail.Children.Add(Columns([edit, limit], 2, !tiny));
-                }
-                detail.Children.Add(MemberList(a.Members));
-                detail.Children.Add(Flat(Text("完整使用详情  ›", 13, true, Accent), () => AppInfo(a), "查看完整使用详情"));
-                return detail;
-            },a.Product.Key);
+            return SoftwareButton(body, a.Product.Title + " · " + PreciseTime(a.Ms), () => AppInfo(a));
         });
     }
     UIElement MemberList(IReadOnlyList<ProcessUse> members)
@@ -171,11 +142,11 @@ public partial class App
             if (m.Image.Software.Path is { } path) ToolTipService.SetToolTip(title, path);
             var line = Pair(title, Text(PreciseTime(m.Ms), 12, true));
             block.Children.Add(line);
-            var sub = Text($"按键 {m.Keys:N0}   ·   点击 {m.Clicks:N0}   ·   切入 {m.Entries:N0} 次", 12, false, Sub);
+            var sub = Text((Loc.English ? $"Keys {m.Keys:N0}   ·   Clicks {m.Clicks:N0}   ·   Switches {m.Entries:N0}" : $"按键 {m.Keys:N0}   ·   点击 {m.Clicks:N0}   ·   切入 {m.Entries:N0} 次"), 12, false, Sub);
             sub.TextWrapping = TextWrapping.Wrap;
             block.Children.Add(sub);
             if (m.Image.Born > 0 && m.Image.Born < 2650467743999999999L)
-                block.Children.Add(Text("启动于 " + DateTime.FromFileTime(m.Image.Born).ToString("yyyy-MM-dd HH:mm:ss"), 11, false, Sub));
+                block.Children.Add(Text(Loc.T("启动于 ") + DateTime.FromFileTime(m.Image.Born).ToString("yyyy-MM-dd HH:mm:ss"), 11, false, Sub));
             block.Padding = new Thickness(0, 5, 0, 5);
             return block;
         });
@@ -189,7 +160,7 @@ public partial class App
         var recent = products.SelectMany(app => app.RecentMinutes.Select(x => (app, x)))
             .OrderByDescending(row => row.x.Stamp).Take(limit);
         foreach (var (app, sample) in recent)
-            yield return (sample.Stamp, app, sample.Ms, sample.Source?.Image.Exe ?? "多个进程");
+            yield return (sample.Stamp, app, sample.Ms, sample.Source?.Image.Exe ?? Loc.T("多个进程"));
     }
     UIElement RecentSoftware()
     {
@@ -201,18 +172,18 @@ public partial class App
             list.Children.Add(SoftwareButton(line, sample.App.Product.Title + " · " + when, () => AppInfo(sample.App)));
         }
         if (list.Children.Count == 0) list.Children.Add(Empty());
-        return Panel("最近前台记录", list);
+        return Panel(Loc.T("最近前台记录"), list);
     }
     void HourlySoftware(int hour)
     {
         var panel = HourDistribution(usage, hour, HourMetric.Duration);
-        Info($"{hour:00}:00 – {hour+1:00}:00 · 应用使用", panel, icons[3]);
+        Info((Loc.English ? $"{hour:00}:00 – {hour+1:00}:00 · Apps" : $"{hour:00}:00 – {hour+1:00}:00 · 应用使用"), panel, icons[3]);
     }
     UIElement MainSoftware()
     {
         var a = apps.FirstOrDefault(x => x.Ms > 0 && x.Product != SoftwareCatalog.Unknown);
-        if (a == null) return Kv("使用最多", "—");
+        if (a == null) return Kv(Loc.T("使用最多"), "—");
         var item = SoftwareButton(SoftwareLine(a.Product, UsageLabel(a), Time(a.Ms)), a.Product.Title, () => AppInfo(a));
-        return Leading(Text("使用最多", 14, false, Sub), item);
+        return Leading(Text(Loc.T("使用最多"), 14, false, Sub), item);
     }
 }

@@ -12,6 +12,12 @@ public partial class App
     {
         if (!test || core != 0 || System.IO.Path.GetFileName(dir) != "testdata")
             throw new InvalidOperationException("Live tests require isolation");
+        var clock = new LiveSampler.SampleClock();
+        if (clock.Advance(1000, true) != (0d, false) || clock.Advance(3000, true) != (2d, true) ||
+            clock.Advance(5000, false) != (2d, false) || clock.Advance(7000, true) != (2d, false) ||
+            clock.Advance(9000, true) != (2d, true) || clock.Advance(40000, true) != (0d, false) ||
+            clock.Advance(44000, true) != (4d, true))
+            throw new Exception("Live sampling gaps and recovery");
         var busiest = LiveSampler.Busiest(new (string key, double value)[] {
             ("pid_1_luid_A_eng_0_engtype_3D", 23), ("pid_2_luid_A_eng_0_engtype_3D", 41),
             ("pid_3_luid_A_eng_1_engtype_3D", 51), ("pid_4_luid_B_eng_0_engtype_Copy", 60)
@@ -59,7 +65,13 @@ public partial class App
                 throw new Exception("Live chart or app ranking missing");
             await Capture("live", layout);
             var sensor = Elements<Button>(content).Single(b => b.Content as string == "连续采样");
+            view.SetVisible(false);
+            if (sensor.IsEnabled) throw new Exception("Hidden hardware sampling");
+            view.SetVisible(true);
+            if (!sensor.IsEnabled) throw new Exception("Hardware sampling after restore");
             await Press("暂停");
+            view.SetVisible(false);
+            view.SetVisible(true);
             if (sensor.IsEnabled) throw new Exception("Paused hardware sampling");
             if (!Elements<Button>(layout).Any(b => b.Content as string == "继续")) throw new Exception("Pause");
             await Press("内存");

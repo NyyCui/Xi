@@ -1,94 +1,120 @@
 <div align="center">
 
-<img src="docs/images/xi.png" width="76" alt="Xi">
+<img src="docs/images/xi.png" width="72" alt="Xi icon">
 
 # 汐 · Xi
 
-A Windows system monitor and activity tracker
+**A Windows taskbar monitor with a history you can explore.**
 
-[![Release](https://img.shields.io/github/v/release/NyyCui/Xi?color=2563eb)](https://github.com/NyyCui/Xi/releases/latest)
+[![Release](https://img.shields.io/github/v/release/NyyCui/Xi?color=2563eb&label=Release)](https://github.com/NyyCui/Xi/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/NyyCui/Xi/total)](https://github.com/NyyCui/Xi/releases)
 [![Windows x64](https://github.com/NyyCui/Xi/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/NyyCui/Xi/actions/workflows/windows.yml)
-[![Stars](https://img.shields.io/github/stars/NyyCui/Xi)](https://github.com/NyyCui/Xi/stargazers)
 [![GPL v3](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
 
-**[Download Windows x64 ZIP](https://github.com/NyyCui/Xi/releases/latest/download/Xi-win-x64.zip)**　·　[All releases](https://github.com/NyyCui/Xi/releases)　·　[简体中文](README.md)
+**[Download the portable Windows x64 ZIP](https://github.com/NyyCui/Xi/releases/latest/download/Xi-win-x64.zip)** · [Changelog](CHANGELOG.md) · [Guide in Chinese](docs/GUIDE.md) · [简体中文](README.md)
 
 </div>
 
-Keep your network speed in the Windows taskbar. When the computer freezes and recovers before you can open Task Manager, go back to that minute in Xi.
+Your PC freezes for a few seconds. By the time Task Manager opens, CPU usage is back to normal. What happened?
 
-[Download the x64 ZIP](https://github.com/NyyCui/Xi/releases/latest/download/Xi-win-x64.zip), extract it, and run `Xi/Xi.exe`. Keep the `runtime` folder alongside it. Requires Windows 10 version 2004 or later, or Windows 11.
+Turn on **Performance history** and Xi takes extra snapshots when load spikes. You can come back later and see which apps were busy. Click the blue wave in the tray to see where your time went, which apps you used and how much you typed.
 
-![Dashboard](docs/images/overview.png)
+![Screen time, keyboard and mouse counts, and a breakdown by hour](docs/images/overview.png)
 
-## Where did those 1,724 keystrokes go?
+**First run** · Extract the entire `Xi-win-x64.zip` archive, open the `Xi` folder and run `Xi.exe`. Keep the `runtime` folder alongside it. Supports Windows 10 version 2004 or later and Windows 11 on x64. No installer or account needed.
 
-Almost half were in Notepad. Switch to clicks for the same hour and File Explorer takes the lead. Click a bar under **键鼠统计** to see the breakdown by app and process.
+**Upgrading** · Quit Xi from the tray, extract the new version to a fresh folder and launch it. If you keep your data inside the old program folder, move it first from Settings.
 
-<img src="docs/images/input-hour.png" width="48%" alt="Keystrokes by app"> <img src="docs/images/clicks-hour.png" width="48%" alt="Clicks by app">
+## How often did you hit Backspace in VS Code?
 
-Turn on **按键热力图** and **按应用记录键位** to give each app its own keyboard. Select an app under **查看范围** or open its details from **应用使用**. Hover over a key to see its count and share.
+This keyboard shows just one app. Of 8,581 keystrokes, Space came first with 691 presses. Backspace came second with 405. Switch to a game and the busiest keys might be W, A, S and D.
 
-![Keyboard heatmap for one app](docs/images/app-heat.png)
+<p align="center"><img src="docs/images/app-heat.png" width="620" alt="VS Code keyboard heatmap and the four most used keys"></p>
+
+In **Keyboard & mouse**, turn on **Key heatmap** and **Per-app key counts**. After using an app, select it under **Show** and hover over a key for its count and share. Xi keeps daily counts for each key. It doesn't store typed text or key order.
 
 <details>
-<summary>See the whole keyboard</summary>
+<summary>Which app got the most keystrokes? Which got the most clicks?</summary>
 
-![Keyboard heatmap across all apps](docs/images/keyboard.png)
+Select an hour on the chart. Between 2 and 3 pm, 848 of the 1,724 keystrokes went to Notepad. Switch to clicks and File Explorer takes the lead.
 
-Xi also tracks the busiest minute, left, middle and right clicks, scroll steps and estimated pointer travel.
+<img src="docs/images/input-hour.png" width="48%" alt="Keystrokes by app"> <img src="docs/images/clicks-hour.png" width="48%" alt="Clicks during the same hour">
+
+[See the keyboard across all apps](docs/images/keyboard.png). Mouse stats include left, middle and right clicks, scroll steps and estimated pointer travel.
 
 </details>
 
 ## What happened at 3:51 pm?
 
-Enable **性能回溯** under **资源监控**. The solid line shows average load and the dashed line shows peaks. Pick an hour, sort by peak and expand a minute with a snapshot.
+Enable **Performance history** in **Resources → History**. Next time your PC slows down, select the hour, choose **Peak first** and expand a minute with a snapshot.
 
-![CPU and memory trends](docs/images/trends.png)
+Here's the same snapshot sorted by CPU on the left and bytes read on the right. Expand an app to see the individual processes.
 
-Rank apps by CPU, memory, reads or writes. Expand an app to see the processes behind it. The I/O counters include files, network and devices.
+<img src="docs/images/replay.png" width="48%" alt="CPU use at 3:51 pm"> <img src="docs/images/replay-io.png" width="48%" alt="Processes ranked by bytes read">
 
-<img src="docs/images/replay.png" width="48%" alt="CPU ranking"> <img src="docs/images/replay-io.png" width="48%" alt="Read volume ranking">
+[Live graphs](docs/images/live.png) let you pause the last 60 seconds. For a crash, open the event in [Diagnostics](docs/images/health.png) and look for snapshots within five minutes of it.
 
-Xi saves a snapshot every five minutes and takes extra samples at 80% CPU or 85% memory usage. New snapshots rotate over 30 days with a cap of 500,000 process records.
+<details>
+<summary>How often does Xi sample?</summary>
 
-## One app, many processes
+With history enabled, Xi normally takes a snapshot every five minutes. It samples more often when CPU reaches 80% or memory reaches 85%. The 30-day and 500,000-process limits apply only to performance snapshots.
 
-An app gets one place in the ranking. Check time in the foreground alongside keystrokes, clicks and switches. Set a daily reminder for any app, compare periods, look back over 52 weeks or export daily totals to CSV.
+![Average and peak load plotted separately](docs/images/trends.png)
 
-![App and process details](docs/images/app-members.png)
+</details>
 
-## Along the edge or in the taskbar
+## Is the app you use the longest the one you switch to most?
 
-<img src="docs/images/dock.gif" width="330" alt="Hover to expand the strip">
+Rank **Apps** by time, keystrokes, clicks, switches or longest session. A browser with a dozen processes takes one row. Select it to compare with the previous period and find its busiest hours.
 
-The thin strip shows CPU in blue and memory in purple. Hover to expand it, then scroll to switch views. Select the active dock mode again to leave just the tray icon. The optional taskbar display has three layouts with customizable metrics.
+![App ranking with first and last activity, keyboard counts and clicks](docs/images/application-dashboard.png)
 
-![Taskbar layouts](docs/images/taskbar.png)
+[Expand individual processes](docs/images/app-members.png), set a daily reminder or choose **View timeline** to jump to the times you used that app.
 
-Under **Settings → Monitoring & data**, select **Check temperature**. If enhanced readings are available, you can turn them on after the check. Expand **Advanced** to choose the source. All three taskbar layouts let you show either temperature or both.
+## Does answering a message break a focus session?
 
-## When a program stops responding
+Between 9:00 and 10:15, you spent 43 minutes in your editor, 30 in the terminal and two replying to a message. Select the focus estimate in Overview and you'll see one session of **1 hour 13 minutes**.
 
-Check the last 60 seconds in **Live monitoring**. Pause the graphs and sort apps by CPU, memory, reads or writes.
+![A two-minute break excluded from a 75-minute session](docs/images/time-focus.png)
 
-![Live graphs and top apps](docs/images/live.png)
+Switch freely between apps in the Work category. If you switch to an app in the Other category and return within two minutes, the session continues and the break is deducted. The default threshold is 30 minutes of work. Change it next to the timeline. If you use your browser for documentation, you can classify it as Work in **Apps**.
 
-In **System diagnostics**, pick an app to see when it crashed or stopped responding. Open [an event](docs/images/health-detail.png) to check for performance snapshots within five minutes of it. Switch to the full timeline to see Windows updates, restarts, sleep and wake events.
+Switch to a week or month to compare activity by weekday and hour. Export daily totals as CSV under **Settings → Tracking & data**.
 
-![App incidents and system events](docs/images/health.png)
+## Where did your hotspot data go?
 
-## Local data and updates
+Select a busy hour under **Network** to compare downloads and uploads, then open the minute breakdown. Set a monthly budget to see how much you have left.
 
-Right-click the tray icon to pause or quit. Records stay on the PC in `%LOCALAPPDATA%\XiMonitor` by default. Both heatmaps and performance snapshots are opt-in. Daily key counters store frequencies without typed text or key order. The screenshots use sample data. [Privacy](docs/PRIVACY.md)
+![Hourly downloads and uploads with a selected interval](docs/images/network-trend.png)
 
-Under **设置 → 关于**, select **检查更新** to check GitHub for the latest stable release. Quit Xi from the tray before starting a new copy.
+**App usage** shows the history Windows provides for the current network. The trends chart measures transfers across physical adapters, so the totals can differ. Under **Diagnostics**, sample app speeds for three seconds or check gateway latency.
 
-![About Xi](docs/images/about.png)
+## How much space should Xi take up?
 
-## Development
+<p align="center"><img src="docs/images/dock.gif" width="330" alt="The desktop strip expands on hover"></p>
 
-The C++ collector runs in the background. The WinUI 3 dashboard starts on demand.
+Dock Xi as a thin strip at the edge of the screen. Hover to expand it, or select the active docking mode again to leave just the tray icon. Taskbar monitoring is optional. All three layouts let you choose and reorder metrics.
 
-[Guide](docs/GUIDE.md) · [FAQ](docs/FAQ.md) · [Build and benchmarks](docs/BUILD.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+![Three taskbar layouts](docs/images/taskbar.png)
+
+Choose **Test temperature** under **Settings → Tracking & data** to see the source of each reading. Some AMD systems expose CPU temperature through the installed driver. Xi can also use sensors on supported HP and Dell models. If a reading is missing, try Core Temp or enable shared memory in HWiNFO. [Supported sources](docs/GUIDE.md#cpu-温度来源)
+
+## What does Xi use in the background?
+
+The C++ monitor stays in the background. The WinUI 3 interface starts when you open the statistics window. We sampled v1.5.0 on one idle AMD PC for about 60 seconds per mode, including the helper process in taskbar mode.
+
+| Statistics window closed | Average CPU across all cores | Average private memory |
+| --- | ---: | ---: |
+| Tray only | 0.0032% | 7.40 MiB |
+| Taskbar enabled | 0.0292% | 10.92 MiB |
+
+[Build and test instructions](docs/BUILD.md) · [Architecture](docs/ARCHITECTURE.md)
+
+## Data and updates
+
+- Records stay on the PC in `%LOCALAPPDATA%\XiMonitor` by default. Changing the storage folder moves your data. Right-click the tray icon to pause or quit. [Privacy](docs/PRIVACY.md)
+- Key heatmaps, per-app key counts and performance history are off by default. The activity screenshots use sample data.
+- Choose English or Simplified Chinese in **Settings → General → Language**. The menu button in the upper left folds the sidebar down to icons.
+- Under [Settings → About](docs/images/about.png), select **Check for updates** to query GitHub for the latest stable version. [All releases](https://github.com/NyyCui/Xi/releases)
+
+[FAQ](docs/FAQ.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [GPL v3](LICENSE)

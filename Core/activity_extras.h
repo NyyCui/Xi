@@ -1,4 +1,5 @@
 #pragma once
+#include "language.h"
 // The monitor owns SQLite and all counters on its UI thread. No additional
 // polling, timers or process enumeration for reminders.
 void notify(const wchar_t *);
@@ -16,6 +17,11 @@ inline int highThreshold = 90;
 inline bool highNotice;
 inline U since, last, checked;
 inline bool logged;
+inline void interrupt()
+{
+    since = 0;
+    logged = false;
+}
 inline W decode(const W &hex)
 {
     if (hex.empty() || hex.size() % 2 || hex.size() > 4096)
@@ -148,9 +154,9 @@ inline void check()
         {
             r.sent = day;
             save(r.id.c_str(), day);
-            W message =
-                r.title.substr(0, 60) + L" 今天已使用 " + to_wstring(r.used / 60000) + L" 分钟，已达到每日上限。";
-            notify(message.c_str());
+            wchar_t message[160];
+            swprintf_s(message, XiText::dailyLimit(), r.title.substr(0, 60).c_str(), static_cast<U>(r.used / 60000));
+            notify(message);
         }
 }
 } // namespace Activity
@@ -168,10 +174,7 @@ inline void extrasTick()
     U now = GetTickCount64();
     // A suspend or a break in sampling cannot count as sustained load.
     if (now - last > 20000 || perf.cpu < highThreshold || paused)
-    {
-        since = 0;
-        logged = false;
-    }
+        interrupt();
     last = now;
     if (perf.cpu < highThreshold || paused)
         return;
@@ -183,9 +186,14 @@ inline void extrasTick()
     if (!logged && now - since >= 180000)
     {
         logged = true;
-        auto label = L"持续高负载 · CPU ≥ " + to_wstring(highThreshold) + L"% 达 3 分钟";
-        event(label.c_str());
+        wchar_t label[100];
+        swprintf_s(label, XiText::cpuAlert.zh, highThreshold);
+        event(label);
         if (highNotice)
-            notify(label.c_str());
+        {
+            if (XiText::english)
+                swprintf_s(label, XiText::cpuAlert.en, highThreshold);
+            notify(label);
+        }
     }
 }

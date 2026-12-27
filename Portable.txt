@@ -1,5 +1,9 @@
 汐  ·  Windows x64 绿色免安装版
 
+语言与导航  ·  Language & navigation
+在「设置 → 常规 → 语言」选择跟随系统、简体中文或 English。点窗口左上角的菜单按钮可收起或展开侧栏。
+Choose Settings → General → Language to switch languages. Use the top-left menu button to collapse or expand the sidebar.
+
 启动
 适用于 Windows 10 2004（系统版本 19041）及以上的 x64 系统，包括 Windows 11 x64。
 先将整个压缩包解压到本机的固定目录，再双击 Xi.exe。请保留旁边的 runtime 文件夹。
@@ -24,11 +28,11 @@
 打开「统计中心 → 设置 → 显示 → 任务栏监控」。默认关闭，首次开启为 B 双行紧凑，也可选择 A 极简数字或 C 微型仪表。
 默认使用原生透明背景，可显示分隔线，也可选择轻柔半透明或独立胶囊。独立胶囊可单独调整背景不透明度。
 全屏隐藏只作用于主任务栏所在的屏幕。程序会跳过已识别的截图遮罩，第三方截图工具也可能自行遮挡或排除窗口。
-勾选显示指标，展开「高级设置」可调整顺序。悬停看详情，滚轮切换，左键进入统计，右键可快速调整。
+勾选显示指标，展开「高级设置」可调整顺序。悬停看详情，左键进入统计，右键可快速调整。温度计标识旁显示温度，百分比表示使用率。
 在主任务栏可用的空位显示，空间不足会精简或隐藏。找不到时可从系统托盘进入设置。
 「资源监控」可切换历史趋势和实时监控。实时页可看过去 60 秒的曲线和应用排行。「系统诊断」可查看崩溃、无响应及开关机记录，点开事件可查附近的性能快照。
-在「设置 → 监控与数据」点击「检测温度」。检测成功后可按需开启增强读取。任务栏可选 CPU、GPU 或双温。温度历史和高温提醒需单独开启。
-硬件读数取决于设备和驱动。缺少的项目显示「—」。不必安装额外驱动。如已使用 HWiNFO，可自行开启共享内存以补充读数。
+在「设置 → 监控与数据 → 硬件温度」点「检测温度」，可查看 CPU 和 GPU 的读数及来源。任务栏可显示任一温度或双温，历史与高温提醒可单独开启。
+汐会自动查找 CPU 温度。部分 AMD 电脑可直接使用现有驱动，部分惠普、戴尔机型可读取厂商传感器。若显示「—」，可打开 Core Temp 或在 HWiNFO 中开启共享内存。
 
 统计与隐私
 启动后默认统计前台应用、键鼠次数和系统资源等信息，应用记录可包含程序路径。
@@ -43,3 +47,11 @@
 「设置 → 关于」显示当前版本。点击「检查更新」时向 GitHub 查询正式版，不上传统计数据。
 更新时请先退出旧版，再解压新版到新目录运行。本机原有统计数据会沿用。
 分发时请直接分享原始压缩包，并让使用者了解统计内容后自行启动。
+
+Getting started
+Extract the entire ZIP to a local folder and run Xi.exe. Keep the runtime folder next to it.
+Requires Windows 10 (build 19041 or later) or Windows 11, x64. No separate runtime installation is needed.
+On first launch, choose a desktop widget, the taskbar monitor or tray-only mode.
+Click the tray icon to open Statistics. Right-click it to pause tracking or exit. Closing Statistics keeps Xi running.
+Xi stores usage statistics locally. Review tracking options in Settings → Tracking & data before use.
+To update, exit Xi from the tray and extract the new ZIP to a separate folder. Your local data stays in place.

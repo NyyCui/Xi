@@ -61,28 +61,42 @@ internal sealed record XiRelease(Version Number, DateTimeOffset? Published, long
 
         DateTimeOffset? date = root.TryGetProperty("published_at", out var time) && time.ValueKind == JsonValueKind.String &&
             time.TryGetDateTimeOffset(out var value) ? value : null;
-        var changes = new List<string>();
-        if (root.TryGetProperty("body", out var body) && body.GetString() is string notes)
+        var changes = root.TryGetProperty("body", out var body) && body.GetString() is string notes
+            ? Notes(notes, Loc.English) : [];
+        return new(version, date, Math.Max(0, size), changes);
+    }
+
+    internal static string[] Notes(string notes, bool english)
+    {
+        // Older releases have one unmarked list. A bilingual release can put
+        // the two sections in either order, with up to five highlights each.
+        List<string> generic = new(), zh = new(), en = new();
+        var current = generic;
+        using var reader = new StringReader(notes);
+        while (reader.ReadLine() is { } line)
         {
-            using var reader = new StringReader(notes);
-            while (changes.Count < 5 && reader.ReadLine() is { } line)
-            {
-                line = line.Trim();
-                if (line.Length <= 2 || !(line.StartsWith("- ") || line.StartsWith("* "))) continue;
-                string text = line[2..].Replace("**","").Replace("`","").Trim();
-                if (text.Length != 0) changes.Add(text.Length > 170 ? text[..170] + "…" : text);
-            }
+            line = line.Trim();
+            if (line == "### English") { current = en; continue; }
+            if (line == "### 简体中文") { current = zh; continue; }
+            if (line.StartsWith('#')) { current = generic; continue; }
+            if (current.Count >= 5 || !(line.StartsWith("- ") || line.StartsWith("* "))) continue;
+            string text = line[2..].Replace("**","").Replace("`","").Trim();
+            if (text.Length == 0) continue;
+            if (text.Length > 170) text = text[..(char.IsHighSurrogate(text[169]) ? 169 : 170)] + "…";
+            current.Add(text);
         }
-        return new(version, date, Math.Max(0, size), changes.ToArray());
+        var selected = english ? en : zh;
+        if (selected.Count == 0) selected = generic.Count != 0 ? generic : (english ? zh : en);
+        return selected.ToArray();
     }
 
     public static string Error(Exception error) => error switch
     {
-        OperationCanceledException => "连接超时，请稍后重试。",
+        OperationCanceledException => Loc.T("连接超时，请稍后重试。"),
         HttpRequestException { StatusCode: HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests }
-            => "GitHub 暂时限制了请求，请稍后重试。",
-        HttpRequestException { StatusCode: HttpStatusCode.NotFound } => "暂时没有可用的正式版。",
-        HttpRequestException => "暂时无法连接 GitHub，请检查网络或稍后重试。",
-        _ => "未能读取正式版信息，可以前往发布页查看。"
+            => Loc.T("GitHub 暂时限制了请求，请稍后重试。"),
+        HttpRequestException { StatusCode: HttpStatusCode.NotFound } => Loc.T("暂时没有可用的正式版。"),
+        HttpRequestException => Loc.T("暂时无法连接 GitHub，请检查网络或稍后重试。"),
+        _ => Loc.T("未能读取正式版信息，可以前往发布页查看。")
     };
 }

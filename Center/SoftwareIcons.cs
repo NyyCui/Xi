@@ -28,7 +28,7 @@ public partial class App
         int tint = initial.Length == 0 ? 0 : initial[0] % 4;
         var backgrounds = Dark ? IconDarkTile : IconLightTile;
         var foregrounds = Dark ? IconDarkInk : IconLightInk;
-        FrameworkElement mark = initial.Length == 0 || label == "未分类"
+        FrameworkElement mark = initial.Length == 0 || label == Loc.T("未分类")
             ? Icon("\uE8A9", size * .55, foregrounds[tint])
             : Text(initial, size * .50, true, foregrounds[tint]);
         mark.HorizontalAlignment = HorizontalAlignment.Center;

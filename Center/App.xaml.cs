@@ -32,10 +32,11 @@ public partial class App : Application
     bool test, closed;
     int page, period, metric, version;
     DateTime day = DateTime.Today, start, end;
-    long From => new DateTimeOffset(start).ToUnixTimeSeconds();
-    long To => new DateTimeOffset(end).ToUnixTimeSeconds();
+    long From => HistoryIndex.Boundary(start);
+    long To => HistoryIndex.Boundary(end);
     string filter => $" t>={From} AND t<{To} ";
-    string[] pages = { "总览", "资源监控", "键鼠统计", "应用使用", "时间分析", "网络流量", "磁盘空间", "电池与电源", "系统诊断", "数据回顾", "我的纪录", "设置" };
+    static readonly string[] PageNames = { "总览", "资源监控", "键鼠统计", "应用使用", "时间分析", "网络流量", "磁盘空间", "电池与电源", "系统诊断", "数据回顾", "我的纪录", "设置" };
+    string[] pages = PageNames;
     string[] icons = { "\uE80F", "\uE9D9", "\uE765", "\uE8A9", "\uE823", "\uE839", "\uEDA2", "\uE83F", "\uEB51", "\uE81C", "\uE735", "\uE713" };
     static readonly string[] colors = { "4186FA", "976FEF", "1CBDAE", "FAAA61", "EB78A7", "638DAE" };
     bool Dark => root.ActualTheme == ElementTheme.Dark;
@@ -75,10 +76,24 @@ public partial class App : Application
         if (moving) return;
         if (!WritePrivateProfileString("Xi", key, value.ToString(), ini))
         {
-            if (!closed) Info("无法保存设置", Text("请检查统计目录的写入权限。"));
+            if (!closed) Info(Loc.T("无法保存设置"), Text(Loc.T("请检查统计目录的写入权限。")));
             return;
         }
-        if (core != 0) PostMessage(core, 0x8003, 0, 0);
+        if (key == "SidebarCollapsed") return;
+        if (key == "FocusMinutes")
+        {
+            ResetLedger();
+            renewing = true;
+            Draw();
+            return;
+        }
+        var monitor = core;
+        if (monitor != 0) PostMessage(monitor, 0x8003, key == "Language" ? 1 : 0, 0);
+        if (key == "Language")
+        {
+            ApplyLanguage();
+            return;
+        }
         if (key == "Low") reducedMotion = value > 0;
         ClearViews();
         if (key is "Theme" or "Glass") Theme();
@@ -104,6 +119,7 @@ public partial class App : Application
         var a = Environment.GetCommandLineArgs(); test = a.Contains("--test");
         dir = test ? System.IO.Path.Combine(InstallDir, "testdata") : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XiMonitor");
         InitStorage();
+        LoadLanguage();
         UnhandledException += (_, e) => File.WriteAllText(System.IO.Path.Combine(locatorDir, "error.txt"), e.Exception.ToString());
         SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
         if (test && a.Contains("--year-test")) { YearCheck(); return; }
@@ -116,8 +132,9 @@ public partial class App : Application
             Exit();
             return;
         }
-        win = new Window { Title = test ? "汐 · 原生界面测试" : "汐 · 统计中心" };
+        win = new Window { Title = test ? "汐 · 原生界面测试" : Loc.T("汐 · 统计中心") };
         BuildShell();
+        root.Language = Loc.Culture.Name;
         handler = (h, m, w, l, id, data) =>
         {
             if (m == 0x8005)
@@ -187,11 +204,13 @@ public partial class App : Application
             Go(page);
             if(!test) await Welcome();
             if (lifetimeTest) await LifetimeScenario();
+            else if (test && Environment.GetCommandLineArgs().Contains("--soak-test")) await CheckNavigationCycles();
+            else if (test && Environment.GetCommandLineArgs().Contains("--language-test")) await CheckLanguages();
             else if (test && Environment.GetCommandLineArgs().Contains("--feature-test")) await CheckFeatures();
             else if (test && Environment.GetCommandLineArgs().Contains("--traffic-test")) await CheckTraffic();
             else if (test) await Smoke();
         }
-        catch (Exception e) { File.WriteAllText(System.IO.Path.Combine(locatorDir, "error.txt"), e.ToString()); if (closed) return; if (test) { win.Close(); return; } content.Children.Add(Text("无法打开本地统计库，请从 Xi.exe 启动。")); }
+        catch (Exception e) { File.WriteAllText(System.IO.Path.Combine(locatorDir, "error.txt"), e.ToString()); if (closed) return; if (test) { win.Close(); return; } content.Children.Add(Text(Loc.T("无法打开本地统计库，请从 Xi.exe 启动。"))); }
     }
     async Task AwaitPage()
     {
@@ -244,7 +263,7 @@ public partial class App : Application
                 log.Add($"{root.ActualTheme} {pages[i]} {content.Children.Count} {content.ActualHeight}");
                 if (i == 1)
                 {
-                    await ShowInfo("当前负载", PerformanceReport(gpu), "\uE9D9", "load-" + mode);
+                    await ShowInfo(Loc.T("当前负载"), PerformanceReport(gpu), "\uE9D9", "load-" + mode);
                     log.Add($"Performance popup {mode} OK");
                 }
                 if (i == 3) await CheckSoftware(log, mode);
@@ -315,7 +334,7 @@ public partial class App : Application
         toggle.IsChecked = false;
         if (host.Children.Count != 1) throw new Exception("Process details failed to collapse");
     }
-    async Task Capture(string id, UIElement? target = null)
+    async Task Capture(string id, UIElement? target = null, Action<byte[], int, int>? inspect = null)
     {
         // Test captures can race the first layout of a dialog on a busy desktop.
         // Wait for a live visual; retry only a transient frame cancellation.
@@ -339,6 +358,7 @@ public partial class App : Application
         }
         var data = await img.GetPixelsAsync(); var bytes = new byte[data.Length];
         using (var reader = Windows.Storage.Streams.DataReader.FromBuffer(data)) reader.ReadBytes(bytes);
+        inspect?.Invoke(bytes, img.PixelWidth, img.PixelHeight);
         using var ms = new Windows.Storage.Streams.InMemoryRandomAccessStream();
         var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, ms);
         encoder.SetPixelData(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Ignore, (uint)img.PixelWidth, (uint)img.PixelHeight, 96, 96, bytes);
@@ -354,8 +374,8 @@ public partial class App : Application
         return list;
     }
     static long L(object x) => x is DBNull ? 0 : Convert.ToInt64(x);
-    static string Time(long ms) => ms is > 0 and < 1000 ? "<1秒" : ms >= 3600000 ? $"{ms / 3600000}时{ms / 60000 % 60}分" : ms >= 60000 ? $"{ms / 60000}分" : $"{ms / 1000}秒";
-    static string Size(long n) => n < 0 ? "−" + Size(-n) : n >= 1073741824 ? $"{n / 1073741824d:N2} GB" : n >= 1048576 ? $"{n / 1048576d:N1} MB" : n>=1024 ? $"{n / 1024d:N1} KB" : $"{n} B";
+    static string Time(long ms) => ms is > 0 and < 1000 ? Loc.T("<1秒") : ms >= 3600000 ? (Loc.English ? $"{ms / 3600000}h {ms / 60000 % 60}m" : $"{ms / 3600000}时{ms / 60000 % 60}分") : ms >= 60000 ? (Loc.English ? $"{ms / 60000}m" : $"{ms / 60000}分") : (Loc.English ? $"{ms / 1000}s" : $"{ms / 1000}秒");
+    static string Size(long n) => n == long.MinValue ? "−" + Size(long.MaxValue) : n < 0 ? "−" + Size(-n) : n >= 1073741824 ? $"{n / 1073741824d:N2} GB" : n >= 1048576 ? $"{n / 1048576d:N1} MB" : n>=1024 ? $"{n / 1024d:N1} KB" : $"{n} B";
     static DateTime Local(object t) => DateTimeOffset.FromUnixTimeSeconds(L(t)).LocalDateTime;
     static StackPanel Col(double gap = 9) => new() { Spacing = gap };
     static StackPanel Row(params UIElement[] a) { var r = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center }; foreach (var x in a) r.Children.Add(x); return r; }

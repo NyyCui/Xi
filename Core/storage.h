@@ -54,7 +54,7 @@ bool markFirstLaunch()
 void startupWarning(const W &message)
 {
     if (!testing)
-        MessageBoxW(nullptr, message.c_str(), L"汐 · 数据存储", MB_ICONWARNING | MB_OK);
+        MessageBoxW(nullptr, message.c_str(), XiText::storage(), MB_ICONWARNING | MB_OK);
     else
     {
         OutputDebugStringW(message.c_str());
@@ -71,23 +71,25 @@ bool openStorage()
     bool known = exists(locator);
     if (known && !readLocation(root))
     {
-        startupWarning(L"无法读取存储位置，请检查文件。\n" + locator);
+        XiText::selectLanguage(testing ? 1 : 0);
+        startupWarning(XiText::locationError() + locator);
         return false;
     }
     ini = root + L"\\xi.ini";
+    refreshLanguage();
     const W data = root + L"\\activity.db";
     WIN32_FILE_ATTRIBUTE_DATA attr{};
     bool found = GetFileAttributesExW(data.c_str(), GetFileExInfoStandard, &attr);
     DWORD why = GetLastError();
     if (!found && why != ERROR_FILE_NOT_FOUND && why != ERROR_PATH_NOT_FOUND)
     {
-        startupWarning(L"无法读取统计库，请检查磁盘或权限。\n" + data);
+        startupWarning(XiText::readError() + data);
         return false;
     }
     bool missing = !found || (!attr.nFileSizeLow && !attr.nFileSizeHigh);
     if (!exists(root) && SHCreateDirectoryExW(nullptr, root.c_str(), nullptr) != ERROR_SUCCESS)
     {
-        startupWarning(L"存储目录当前不可用，请检查磁盘或权限。\n" + root);
+        startupWarning(XiText::folderError() + root);
         return false;
     }
     const bool lost = missing && (known || exists(ini));
@@ -95,20 +97,20 @@ bool openStorage()
     {
         if (exists(data + L"-wal") || exists(data + L"-shm") || exists(data + L"-journal"))
         {
-            startupWarning(L"统计文件缺失且留有数据库日志，已停止写入。请检查目录。\n" + root);
+            startupWarning(XiText::journalsFound() + root);
             return false;
         }
     }
     if (!initDb())
     {
-        startupWarning(L"本地统计库无法打开，请检查文件完整性和目录权限。\n" + data);
+        startupWarning(XiText::databaseError() + data);
         return false;
     }
     bool markerFailed = !known && !markFirstLaunch();
     if (lost)
-        startupWarning(L"没有找到原有统计数据，汐将从现在开始重新记录。\n" + data);
+        startupWarning(XiText::missingHistory() + data);
     else if (markerFailed)
-        startupWarning(L"无法记录数据位置，请检查目录权限。\n" + locator);
+        startupWarning(XiText::saveLocationError() + locator);
     return true;
 }
 
@@ -132,7 +134,7 @@ LRESULT storageControl(WPARAM action, LPARAM sender)
         wchar_t image[32768];
         DWORD length = _countof(image);
         if (!QueryFullProcessImageNameW(owner, 0, image, &length) ||
-            _wcsicmp(image, (centerDir + L"XiCenter.exe").c_str()) || (!inactive() && !flush()) ||
+            _wcsicmp(image, (centerDir + L"XiCenter.exe").c_str()) || (needsFlush() && !flush()) ||
             sqlite3_wal_checkpoint_v2(db, nullptr, SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr) != SQLITE_OK ||
             !SetTimer(wnd, 99, 1500, nullptr))
         {
@@ -160,7 +162,7 @@ LRESULT storageControl(WPARAM action, LPARAM sender)
         CloseHandle(client);
         client = nullptr;
         if (!quitting)
-            startupWarning(L"迁移后无法重新打开统计库。已保留数据，请检查存储目录后重新启动汐。");
+            startupWarning(XiText::moveError());
         PostMessageW(wnd, WM_CLOSE, 0, 0);
         return 1;
     }
@@ -172,6 +174,7 @@ LRESULT storageControl(WPARAM action, LPARAM sender)
         return 0;
     root = next;
     ini = root + L"\\xi.ini";
+    refreshLanguage();
     if (!initDb())
     {
         sqlite3_close(db);
@@ -195,7 +198,7 @@ void storageTimeout()
     if (client && WaitForSingleObject(client, 0) == WAIT_OBJECT_0 && !storageControl(2, clientId))
     {
         KillTimer(wnd, 99);
-        startupWarning(L"无法重新打开统计库，请检查数据目录后重新启动汐。");
+        startupWarning(XiText::reopenError());
         PostMessageW(wnd, WM_CLOSE, 0, 0);
     }
 }

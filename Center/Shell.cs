@@ -63,11 +63,13 @@ public partial class App
         root = new PointerSurface { UseLayoutRounding = true };
         // Navigation and the content surface each reach the top edge. Only the
         // current page heading and its free space are a draggable caption.
-        brand = Row(Wave(), Text("汐", 21, true));
-        brand.Spacing = 11;
-        brand.Height = 58;
-        brand.Margin = new Thickness(17, -5, 0, 5);
-        AutomationProperties.SetName(brand, "汐");
+        sidebarCollapsed = Opt("SidebarCollapsed") != 0;
+        brandName = Text(Loc.T("汐"), 21, true);
+        brand = Row(Wave(), brandName);
+        brand.Spacing = 10;
+        brand.Margin = new Thickness(60, 0, 0, 0);
+        sidebarButton = SidebarButton();
+        sidebarHeader = new Grid { Height = 58, Children = { sidebarButton, brand } };
         workspace = new Grid();
         workspace.RowDefinitions.Add(new() { Height = GridLength.Auto });
         workspace.RowDefinitions.Add(new());
@@ -79,10 +81,16 @@ public partial class App
         heading = Text(pages[0], 24, true);
         heading.HorizontalAlignment = HorizontalAlignment.Left;
         AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
-        drag.Children.Add(heading);
+        heading.IsHitTestVisible = false;
         titleBar.Children.Add(drag);
-        appearance = Flat(Icon("\uE708"), () => Save("Theme", Dark ? 1 : 2), "切换深浅色");
-        actions = Row(Flat(Icon("\uE72C", 15), Refresh, "刷新统计"), appearance);
+        titleBar.Children.Add(heading);
+        // The minimal pane is entirely hidden until opened. Its entry point
+        // stays in the title row, outside the caption drag rectangle.
+        minimalButton = SidebarButton();
+        minimalButton.Visibility = Visibility.Collapsed;
+        titleBar.Children.Add(minimalButton);
+        appearance = Flat(Icon("\uE708"), () => Save("Theme", Dark ? 1 : 2), Loc.T("切换深浅色"));
+        actions = Row(Flat(Icon("\uE72C", 15), Refresh, Loc.T("刷新统计")), appearance);
         actions.Spacing = 2;
         actions.Margin = new Thickness(0, 0, 9, 0);
         actions.VerticalAlignment = VerticalAlignment.Top;
@@ -96,11 +104,13 @@ public partial class App
             IsSettingsVisible = false,
             IsPaneToggleButtonVisible = false,
             IsTitleBarAutoPaddingEnabled = false,
-            IsPaneOpen = true,
-            OpenPaneLength = 176,
-            PaneHeader = brand,
-            CompactPaneLength = 56,
-            PaneDisplayMode = NavigationViewPaneDisplayMode.Left,
+            OpenPaneLength = SidebarWidth,
+            PaneCustomContent = sidebarHeader,
+            CompactPaneLength = IconRailWidth,
+            // With an initially closed Left pane WinUI can reserve the gutter
+            // without showing its contents. Choose the icon rail before layout.
+            PaneDisplayMode = SidebarMode,
+            IsPaneOpen = !sidebarCollapsed,
             AlwaysShowHeader = false,
             SelectionFollowsFocus = NavigationViewSelectionFollowsFocus.Disabled
         };
@@ -126,6 +136,8 @@ public partial class App
         Grid.SetRow(loadingLine,1);
         workspace.Children.Add(loadingLine);
         rail.Content = workspace;
+        rail.RegisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, (_, _) => SyncSidebar());
+        UpdateShellLanguage();
         win.Content = root;
         win.SetTitleBar(drag);
         var title = win.AppWindow.TitleBar;
@@ -154,25 +166,17 @@ public partial class App
     void Resize(double width, double height)
     {
         if (width < 10 || height < 10 || closed) return;
-        bool nowCompact = width < 964, nowNarrow = width < 715, nowShort = height < 747;
-        bool changed = tiny != (width < 530) || nowCompact != compact || nowNarrow != narrow || nowShort != shortWindow;
+        bool nowCompact = width < SidebarWidth + 788, nowNarrow = width < 715, nowShort = height < 747;
+        // Pane changes only reflow the existing controls. Rebuild the page
+        // solely at breakpoints that actually change its layout.
+        bool changed = tiny != (width < 530) || nowNarrow != narrow || nowShort != shortWindow;
         tiny = width < 530; compact = nowCompact; narrow = nowNarrow; shortWindow = nowShort;
-        var mode = narrow ? NavigationViewPaneDisplayMode.LeftMinimal : compact ? NavigationViewPaneDisplayMode.LeftCompact : NavigationViewPaneDisplayMode.Left;
-        if (mode != rail.PaneDisplayMode)
-        {
-            rail.PaneDisplayMode = mode; rail.IsPaneOpen = !compact;
-        }
-        rail.IsPaneToggleButtonVisible = compact;
-        brand.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        ApplySidebarLayout();
         double inset = narrow ? 14 : 24;
-        // The minimal NavigationView draws its menu over the page. Do not
-        // let the non-client drag rectangle intercept that button.
-        drag.Margin = new Thickness(narrow ? 50 : 0, 0, 0, 0);
-        heading.Margin = new Thickness(narrow ? 4 : inset, 0, 0, 0);
+        heading.Margin = new Thickness(narrow ? IconRailWidth + 4 : inset, 0, 0, 0);
         heading.FontSize = shortWindow || narrow ? 21 : 24;
-        actions.Visibility = width < 390 ? Visibility.Collapsed : Visibility.Visible;
-        double heightDip = shortWindow ? 50 : 58;
-        titleBar.Height = brand.Height = heightDip;
+        actions.Visibility = width < (Loc.English ? 500 : 390) ? Visibility.Collapsed : Visibility.Visible;
+        titleBar.Height = sidebarHeader.Height = shortWindow ? 50 : 58;
         content.Padding = new Thickness(inset, shortWindow ? 2 : 5, inset, 24);
         content.Spacing = dense ? 9 : shortWindow ? 12 : 17;
         if (changed && !building) Draw();
@@ -244,21 +248,28 @@ public partial class App
             int index = i; var label = Text(labels[i], 13, i == selected);
             var b = Btn(label, () => { if (index != selected) onSelect(index); }, i == selected);
             if (i != selected) b.Style = (Style)Resources["SubtleButtonStyle"];
-            b.Padding = new Thickness(12, 4, 12, 4); b.MinWidth = narrow ? 38 : 53; b.Height = 31; b.CornerRadius = new CornerRadius(5);
+            b.Padding = new Thickness(narrow && Loc.English ? 7 : 12, 4, narrow && Loc.English ? 7 : 12, 4); b.MinWidth = narrow ? 38 : 53; b.Height = 31; b.CornerRadius = new CornerRadius(5);
             row.Children.Add(b);
         }
         return new Border { Child = row, Padding = new Thickness(3), CornerRadius = new CornerRadius(8), Background = Brush(Dark ? "303B4E" : "E3EBF8"), HorizontalAlignment = HorizontalAlignment.Left };
     }
-    void Dates()
+    void Dates(int? insertAt = null)
     {
-        var segments = Segments(["日", "周", "月", "年"], period, i => { period = i; Draw(); });
-        var pick = new CalendarDatePicker { Date = new DateTimeOffset(day), MaxDate = DateTimeOffset.Now, MinDate = new DateTimeOffset(new DateTime(2000, 1, 1)), MinWidth = 136, Width = 154, DateFormat = "{year.full}-{month.integer(2)}-{day.integer(2)}" };
+        int at = insertAt ?? content.Children.Count;
+        visiblePicker = (period,day);
+        dateRows = tiny ? 2 : 1;
+        var segments = Segments([Loc.T("日"), Loc.T("周"), Loc.T("月"), Loc.T("年")], period, i => { period = i; Draw(); });
+        var pick = new CalendarDatePicker { Language = Loc.Culture.Name, Date = new DateTimeOffset(day), MaxDate = DateTimeOffset.Now, MinDate = new DateTimeOffset(new DateTime(2000, 1, 1)), MinWidth = 136, Width = narrow ? 136 : 154, DateFormat = "{year.full}-{month.integer(2)}-{day.integer(2)}" };
         pick.DateChanged += (_, a) => { if (a.NewDate is not null && a.NewDate.Value.Date != day) { day = a.NewDate.Value.Date; Draw(); } };
-        var next = Flat(Icon("\uE76C", 12), () => { day = end; Draw(); }, "下一期"); next.IsEnabled = end <= DateTime.Today;
-        var prev = Flat(Icon("\uE76B", 12), () => { day = start.AddDays(-1); Draw(); }, "上一期");
+        var next = Flat(Icon("\uE76C", 12), () => { day = end; Draw(); }, Loc.T("下一期")); next.IsEnabled = end <= DateTime.Today;
+        var prev = Flat(Icon("\uE76B", 12), () => { day = start.AddDays(-1); Draw(); }, Loc.T("上一期"));
         prev.IsEnabled = start > new DateTime(2000, 1, 1);
-        var date = Row(Flat(Text("今天", 13, false, Accent), () => { day = DateTime.Today; period = 0; Draw(); }, "回到今天"), prev, pick, next); date.Spacing = 3;
-        if (tiny) Add(segments, date);
-        else Add(Pair(segments, date));
+        var date = Row(Flat(Text(Loc.T("今天"), 13, false, Accent), () => { day = DateTime.Today; period = 0; Draw(); }, Loc.T("回到今天")), prev, pick, next); date.Spacing = 3;
+        if (tiny)
+        {
+            content.Children.Insert(at, segments);
+            content.Children.Insert(at + 1, date);
+        }
+        else content.Children.Insert(at, Pair(segments, date));
     }
 }

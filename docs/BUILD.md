@@ -22,7 +22,7 @@
 
 ## 验证
 
-在支持 AMD CPU 温度的测试机上，运行 `./tests/sensors.ps1 -Probe -Amd` 检查原生辅助进程。完成下方核心测试后给 `features.ps1` 加 `-Amd`，即可从 WinUI 重测单次与连续读取。普通构建无需 AMD 硬件。
+运行 `./tests/cpu_external.ps1` 和 `./tests/gpu.ps1` 检查 CPU 数据解析与多显卡选择。给 `gpu.ps1` 加 `-Probe` 可查看本机自动和手动读数。在支持 AMD ADL 的测试机上，运行 `./tests/sensors.ps1 -Probe -Amd` 检查原生辅助进程。完成核心测试后给 `features.ps1` 加 `-Amd`，即可从 WinUI 重测单次与连续读取。
 
 运行 ./tests/heatmap.ps1 验证键位分组和开关。依次运行 ./tests/core.ps1 和 ./tests/traffic.ps1 验证热力图开关、模拟流量、深浅色和窄窗口。可选参数 -LiveCheck 会查询当前网络当日用量，日志仅保留汇总数量，不写入真实应用标识或流量。
 
@@ -48,3 +48,18 @@ C++ 常驻端负责采样，WinUI 3 统计中心按需启动。下表是本机�
 | 21.45 MiB | 19.18 MiB | 20.36 MiB | 28.57 MiB |
 
 另行测试统计中心时，遍历 12 个页面、切换深浅主题并截图，观测到的工作集峰值约 335 MiB。这个值包含测试截图开销。不同设备和设置下的实际占用会有差异。
+
+## 界面与长历史回归
+
+在新的解压目录运行，例子中的路径指向包含 Xi.exe 的目录。脚本使用 testdata 下的测试库。每次测试从新的解压副本开始，避免上一次的设置影响默认值检查。
+
+```powershell
+$bin = './out/Xi'
+./tests/core.ps1 -BinDir $bin
+./tests/language.ps1 -BinDir $bin
+./tests/soak.ps1 -BinDir $bin
+```
+
+语言测试遍历 12 个页面、四个设置分区和两种主题，检查语言切换、侧栏、窄窗口和更新弹窗。循环测试反复切页、切换日期、进入实时监控、打开和关闭弹窗，记录统计中心的句柄、托管内存和私有内存。测试进程会主动回收托管对象，常规运行不执行这一步。
+
+运行 `./tests/history.ps1` 可以从三年模拟数据追加至五年，核对增量汇总和迟到记录。测试会在 obj 下生成临时数据库，需预留磁盘空间。

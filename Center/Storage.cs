@@ -23,7 +23,9 @@ public partial class App
         locatorDir = dir;
         // The default directory still hosts local error diagnostics.
         Directory.CreateDirectory(locatorDir);
-        dir = StoredPath();
+        // A copied test folder can contain a locator for a different instance.
+        // Test UI always starts with the database beside its own binaries.
+        if (!test) dir = StoredPath();
         ini = Path.Combine(dir, "xi.ini");
     }
 
@@ -47,19 +49,19 @@ public partial class App
         var label = Text(dir, 13, false, Sub);
         label.TextWrapping = TextWrapping.Wrap;
         var line = Col(4);
-        line.Children.Add(Text("统计数据位置", 14, true));
+        line.Children.Add(Text(Loc.T("统计数据位置"), 14, true));
         line.Children.Add(label);
-        var select = Btn("更改位置", PickStorage);
+        var select = Btn(Loc.T("更改位置"), PickStorage);
         select.IsEnabled = !test;
         var path=new Border { Child=Pair(line,select),CornerRadius=new CornerRadius(8),
             Background=Brush(Dark?"202B3A":"F4F7FC"),Padding=new Thickness(14,10,14,10) };
-        return Panel("",SettingTitle("\uE8B7","数据与存储"),path, HeatmapNote("更改位置会自动迁移数据和设置。",Sub));
+        return Panel("",SettingTitle("\uE8B7",Loc.T("数据与存储")),path, HeatmapNote(Loc.T("更改位置会自动迁移数据和设置。"),Sub));
     }
 
     async void PickStorage()
     {
         if (moving || test) return;
-        if (exporting) { Info("正在导出", Text("请在导出完成后更改存储位置。")); return; }
+        if (exporting) { Info(Loc.T("正在导出"), Text(Loc.T("请在导出完成后更改存储位置。"))); return; }
         try
         {
             var picker = new FolderPicker();
@@ -70,12 +72,12 @@ public partial class App
             string target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder.Path));
             if (SamePath(dir, target)) return;
             if (target.Length < 3 || target[1] != ':' || new DriveInfo(target).DriveType == DriveType.Network)
-                throw new IOException("请选择本机磁盘目录，网络路径不支持当前数据库模式。");
+                throw new IOException(Loc.T("请选择本机磁盘目录，网络路径不支持当前数据库模式。"));
             await ChangeStorage(target, core);
         }
         catch (Exception e)
         {
-            if (!closed) Info("无法更改存储位置", new TextBlock { Text = e.Message, TextWrapping = TextWrapping.Wrap });
+            if (!closed) Info(Loc.T("无法更改存储位置"), new TextBlock { Text = e.Message, TextWrapping = TextWrapping.Wrap });
         }
     }
 
@@ -98,9 +100,11 @@ public partial class App
 
     async Task ChangeStorage(string target, nint monitor)
     {
+        FlushTaskbar();
         moving = true;
+        folderStop?.Cancel();
         version++;
-        var pending = Task.WhenAll(workerTail, detailReadTail, databaseTask ?? Task.CompletedTask, (Task?)pendingComparison ?? Task.CompletedTask);
+        var pending = Task.WhenAll(folderTask, workerTail, detailReadTail, databaseTask ?? Task.CompletedTask, (Task?)pendingComparison ?? Task.CompletedTask);
         ResetLedger();
         StopLoading();
         if (pending != null)
@@ -111,7 +115,7 @@ public partial class App
         var old = dir;
         root.IsHitTestVisible = false;
         content.Children.Clear();
-        Add(Text("正在迁移统计数据…", 22, true), new ProgressBar { IsIndeterminate = true });
+        Add(Text(Loc.T("正在迁移统计数据…"), 22, true), new ProgressBar { IsIndeterminate = true });
         db.Dispose();
         string warning = "";
         try
@@ -135,7 +139,7 @@ public partial class App
             }
         }
         if (!closed && warning != "")
-            Info("数据已迁移", new TextBlock { Text = warning, TextWrapping = TextWrapping.Wrap });
+            Info(Loc.T("数据已迁移"), new TextBlock { Text = warning, TextWrapping = TextWrapping.Wrap });
     }
 
     [DllImport("user32", EntryPoint = "SendMessageW")]
@@ -165,14 +169,19 @@ public partial class App
         yield return Path.Combine(folder, "activity.db");
         string settings = Path.Combine(folder, "xi.ini");
         if (File.Exists(settings)) yield return settings;
-        foreach (string file in Directory.EnumerateFiles(folder, "*.json"))
+        foreach (string file in Directory.EnumerateFiles(folder, ScanPrefix + "*.json"))
         {
             var stem = Path.GetFileNameWithoutExtension(file);
-            if (stem.Length != 64 || !stem.All(Uri.IsHexDigit)) continue;
-            // FolderReport writes exactly this shape. Never take unrelated JSON.
+            if (!stem.StartsWith(ScanPrefix, StringComparison.Ordinal) ||
+                stem.Length != ScanPrefix.Length + 64 || !stem.Skip(ScanPrefix.Length).All(Uri.IsHexDigit)) continue;
+            // ScanFolder writes exactly this shape. Never take unrelated JSON.
             if (File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint)) continue;
             Dictionary<string, long>? scan;
-            try { scan = JsonSerializer.Deserialize(File.ReadAllText(file), ScanJsonContext.Default.Scan); }
+            try
+            {
+                using var stream = File.OpenRead(file);
+                scan = JsonSerializer.Deserialize(stream, ScanJsonContext.Default.Scan);
+            }
             catch (JsonException) { continue; }
             if (scan != null) yield return file;
         }
@@ -181,7 +190,7 @@ public partial class App
     static void VerifiedCopy(string source, string destination)
     {
         if (File.GetAttributes(source).HasFlag(FileAttributes.ReparsePoint))
-            throw new IOException("请先将数据文件从链接还原为本地文件。");
+            throw new IOException(Loc.T("请先将数据文件从链接还原为本地文件。"));
         using var src = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var dst = new FileStream(destination, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
         src.CopyTo(dst);
@@ -194,7 +203,7 @@ public partial class App
             int n = src.Read(a);
             dst.ReadExactly(b, 0, n);
             if (n == 0 || !a.AsSpan(0, n).SequenceEqual(b.AsSpan(0, n)))
-                throw new IOException("迁移校验失败，未更换数据目录。");
+                throw new IOException(Loc.T("迁移校验失败，未更换数据目录。"));
         }
     }
 
@@ -204,7 +213,7 @@ public partial class App
         using var cmd = con.CreateCommand();
         cmd.CommandText = "PRAGMA quick_check";
         if ((string?)cmd.ExecuteScalar() != "ok")
-            throw new IOException("数据库校验失败。");
+            throw new IOException(Loc.T("数据库校验失败。"));
     }
 
     // Only application files are moved. A successful flush + WAL truncate and
@@ -212,9 +221,9 @@ public partial class App
     string MoveStorage(string old, string target, nint monitor)
     {
         if (!SamePath(StoredPath(), old))
-            throw new IOException("存储位置已经改变，请重新打开统计中心。");
+            throw new IOException(Loc.T("存储位置已经改变，请重新打开统计中心。"));
         foreach (string name in new[] { "activity.db", "activity.db-wal", "activity.db-shm", "activity.db-journal", "xi.ini" })
-            if (Path.Exists(Path.Combine(target, name))) throw new IOException("该目录已有同名数据文件，请选择其他目录。");
+            if (Path.Exists(Path.Combine(target, name))) throw new IOException(Loc.T("该目录已有同名数据文件，请选择其他目录。"));
 
         string stage = Path.Combine(target, ".xi-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage);
@@ -224,7 +233,7 @@ public partial class App
         try
         {
             if (!StorageCommand(monitor, 1))
-                throw new IOException("常驻端未响应或数据库正忙，请确认已运行新版 Xi.exe 后重试。");
+                throw new IOException(Loc.T("常驻端未响应或数据库正忙，请确认已运行新版 Xi.exe 后重试。"));
             released = true;
             var files = OwnedFiles(old).ToList();
             foreach (string source in files)
@@ -243,7 +252,7 @@ public partial class App
             Publish(target);
             published = true;
             if (!StorageCommand(monitor, 2))
-                throw new IOException("无法启用新目录。");
+                throw new IOException(Loc.T("无法启用新目录。"));
             live = true;
             var pending = new List<string>();
             foreach (var source in files)
@@ -252,7 +261,7 @@ public partial class App
                 catch (IOException) { pending.Add(Path.GetFileName(source)); }
                 catch (UnauthorizedAccessException) { pending.Add(Path.GetFileName(source)); }
             }
-            return pending.Count == 0 ? "" : "原目录中有文件未能移除：" + string.Join("、", pending);
+            return pending.Count == 0 ? "" : Loc.T("原目录中有文件未能移除：") + string.Join("、", pending);
         }
         finally
         {
@@ -266,7 +275,7 @@ public partial class App
                     if (!StorageCommand(monitor, 2))
                     {
                         StorageCommand(monitor, 3);
-                        throw new IOException("无法重新打开统计库，已保留原文件和已复制的文件。");
+                        throw new IOException(Loc.T("无法重新打开统计库，已保留原文件和已复制的文件。"));
                     }
                 }
                 foreach (string file in installed) TryDelete(file);
@@ -298,9 +307,11 @@ public partial class App
         try
         {
             nint monitor = FindWindow("XiTest.v1", null);
-            var target = Path.Combine(locatorDir, "迁移目录");
+            var target = Path.Combine(locatorDir, Loc.T("迁移目录"));
             Directory.CreateDirectory(target);
-            var fixture = Path.Combine(dir, new string('A', 64) + ".json");
+            var unrelated = Path.Combine(dir, new string('B', 64) + ".json");
+            File.WriteAllText(unrelated, "{}");
+            var fixture = Path.Combine(dir, ScanPrefix + new string('A', 64) + ".json");
             File.WriteAllText(fixture, "{\"foo\":123}");
             File.WriteAllText(ini, "[Xi]\nMode=2\n");
             File.WriteAllText(Path.Combine(target, "xi.ini"), "existing");
@@ -311,7 +322,7 @@ public partial class App
             File.Delete(Path.Combine(target, "xi.ini"));
             if (MoveStorage(dir, target, monitor) != "") throw new Exception("Incomplete cleanup");
             CheckDatabase(target);
-            if (File.Exists(fixture) || File.Exists(ini) || File.Exists(Path.Combine(dir, "activity.db")) ||
+            if (!File.Exists(unrelated) || File.Exists(fixture) || File.Exists(ini) || File.Exists(Path.Combine(dir, "activity.db")) ||
                 !File.Exists(Path.Combine(target, Path.GetFileName(fixture))) || !SamePath(target, StoredPath()))
                 throw new Exception("Migration verification failed");
             using var con = OpenReader(target);

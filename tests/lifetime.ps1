@@ -52,15 +52,17 @@ foreach ($case in 'normal','minimized','dialog') {
         }
         if (!$hwnd) {throw 'Test monitor failed to start'}
         if ($case -eq 'normal') {
-            $center=Start-XiTestCenter ''
+            $center=Start-XiTestCenter '--language-sync'
             $center.Refresh()
             Close-XiTestWindow $center.MainWindowHandle $center
             if ($monitor.HasExited) {throw 'Closing the center stopped the monitor'}
             'PASS closing center only preserves monitoring'
         }
         $argsForCenter="--monitor $($monitor.Id)"
+        if ($case -eq 'normal') {$argsForCenter+=' --language-restore'}
         if ($case -eq 'dialog') {$argsForCenter+=' --with-dialog'}
         $center=Start-XiTestCenter $argsForCenter
+        if ($case -eq 'normal') { 'PASS English and Chinese monitor sync, language and sidebar restored on restart' }
         if ($case -eq 'minimized') {
             $center.Refresh()
             if (!$center.MainWindowHandle) {throw 'No center HWND'}

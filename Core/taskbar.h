@@ -16,8 +16,6 @@ using Microsoft::WRL::ComPtr;
 constexpr UINT ready = WM_APP + 82;
 constexpr UINT_PTR rescan = 7;
 constexpr wchar_t className[] = L"Xi.Taskbar.v1";
-constexpr const wchar_t *styles[]{L"A   单行", L"B   紧凑双行", L"C   微型仪表"};
-constexpr const wchar_t *labels[]{L"网速", L"CPU", L"GPU", L"温度", L"内存", L"键鼠"};
 constexpr int pages[]{5, 1, 1, 1, 1, 2};
 struct Gap
 {
@@ -171,7 +169,7 @@ struct Plan
         return -1;
     }
 };
-int order[6], allOrder[6], amount, offset;
+int order[6], allOrder[6], amount;
 void setOrder(int mask)
 {
     int digits = cfg.taskOrder, used = 0;
@@ -184,7 +182,7 @@ void setOrder(int mask)
         used |= 1 << k;
         digits /= 10;
     }
-    amount = offset = 0;
+    amount = 0;
     for (int i = 0; i < 6; i++)
     {
         if (used != 63 || digits)
@@ -221,7 +219,7 @@ Plan arrange(const Gap &g, int style)
         p.style = style;
         for (int i = 0; i < amount && p.height + 44 <= room; ++i)
         {
-            int k = order[(offset + i) % amount];
+            int k = order[i];
             if (k == 3 && !cfg.taskTemperature)
             {
                 int h = p.height + 88 <= room ? 44 : 22;
@@ -244,7 +242,7 @@ Plan arrange(const Gap &g, int style)
     int x = 1;
     for (int n = 0; n < amount; ++n)
     {
-        int k = order[(offset + n) % amount];
+        int k = order[n];
         // Temperatures share one position in the item order. In a tight gap
         // stack the pair instead of substituting whichever sensor is online.
         if (k == 3)
@@ -259,8 +257,10 @@ Plan arrange(const Gap &g, int style)
                 break;
             if (both && style != 1 && available >= 144)
             {
-                p.add(k, x, 0, 72, p.height, 1);
-                p.add(k, x + 72, 0, 72, p.height, 2);
+                // Leave room for one thermometer on the leading side of
+                // the pair without increasing the width of the group.
+                p.add(k, x, 0, 78, p.height, 1);
+                p.add(k, x + 78, 0, 66, p.height, 2);
                 x += 144;
                 continue;
             }
@@ -296,11 +296,11 @@ Plan arrange(const Gap &g, int style)
             }
             break;
         }
-        if (style == 1 && (pair || (n + 1 < amount && !paired(order[(offset + n + 1) % amount]))))
+        if (style == 1 && (pair || (n + 1 < amount && !paired(order[n + 1]))))
         {
             int half = p.height / 2;
             p.add(k, x, 0, w, half, pair ? 1 : 0);
-            int lower = pair ? k : order[(offset + ++n) % amount];
+            int lower = pair ? k : order[++n];
             p.add(lower, x, half, w, p.height - half, pair ? 2 : 0);
         }
         else
@@ -346,13 +346,13 @@ Value reading(int k, Theme t, int part = 0)
 {
     const auto &s = sensors::latest;
     Value v;
-    v.caption = labels[k];
+    v.caption = XiText::shortMetrics[k]();
     v.ink = t.accent[k % 3];
     if (k == 0)
     {
         v.value = compactRate(perf.tx);
         v.secondary = compactRate(perf.rx);
-        v.detail = cfg.net ? L"↓ " + speed(perf.rx) + L"   ↑ " + speed(perf.tx) : L"未开启";
+        v.detail = cfg.net ? L"↓ " + speed(perf.rx) + L"   ↑ " + speed(perf.tx) : XiText::disabled();
         v.fill = cfg.net ? min(100, int(perf.rx / 100000)) : -1;
     }
     else if (k == 5)
@@ -362,7 +362,7 @@ Value reading(int k, Theme t, int part = 0)
         includePending(keys, clicks, ms);
         v.value = cfg.keys ? compactCount(keys) : L"—";
         v.secondary = cfg.mouse ? compactCount(clicks) : L"—";
-        v.detail = L"键 " + (cfg.keys ? to_wstring(keys) : L"—") + L"   鼠 " + (cfg.mouse ? to_wstring(clicks) : L"—");
+        v.detail = XiText::keyTotal() + (cfg.keys ? to_wstring(keys) : L"—") + XiText::clickTotal() + (cfg.mouse ? to_wstring(clicks) : L"—");
     }
     else if (k == 3)
     {
@@ -383,17 +383,17 @@ Value reading(int k, Theme t, int part = 0)
     else
     {
         int n = k == 1 ? perf.cpu : k == 2 ? s.gpuLoad : perf.ram;
-        v.caption = k == 4 ? L"RAM" : labels[k];
+        v.caption = k == 4 ? L"RAM" : XiText::shortMetrics[k]();
         v.fill = n;
         v.value = n < 0 ? L"—" : to_wstring(n) + L"%";
-        v.detail = n < 0 ? L"暂无读数" : v.value;
+        v.detail = n < 0 ? XiText::missing() : v.value;
     }
     return v;
 }
 
 Surface railPixels, cardPixels;
 RECT placement, card;
-int hot = -1, hoverLine = -1, pressed = -1, wheel;
+int hot = -1, hoverLine = -1, pressed = -1;
 bool showing, wantCard, systemDark;
 HWND trackingHost;
 U began;
@@ -526,23 +526,65 @@ void clearLight()
     targetLight=-1;
     fill_n(highlight,6,0.);
 }
+// One warm group, even if either sensor is unavailable. Reuse the
+// existing MDL2 glyph mask and keep the load columns' hit areas separate.
+void drawTemperature(Rail &p, const Slot &c, const Value &v)
+{
+    const int x=c.x, y=c.y, w=c.w, h=c.h;
+    const bool dark = p.t.bg < 0x808080;
+    const DWORD ink = dark ? 0xFFCA77 : 0xA45900;
+    const DWORD number = v.fill < 0 ? p.t.muted :
+        v.fill >= 85 ? (dark ? 0xFFA493 : 0xBA311B) : ink;
+    const bool stacked = c.part && h < visible.height && !space.vertical;
+    const bool gauge = visible.style==2 && !stacked && !space.vertical;
+    W value = v.value;
+    if (space.vertical || w < 44 || (!c.part && visible.style == 1))
+    {
+        int half = h/2;
+        int marker = w>=42 && h>=28 ? 12 : 0;
+        int left = x + max(0,(w-24-marker)/2);
+        if (marker) p.text(L"\uE9CA",left,y,marker,half,2,ink,DT_CENTER);
+        p.text(v.caption,left+marker,y,24,half,h<30 ? 5 : 1,ink,DT_CENTER);
+        if (w>=44 && v.fill>=0) value+=L"C";
+        p.text(value,x,y+half,w,h-half,h<30 ? 5 : 0,number,DT_CENTER);
+        return;
+    }
+    int line = gauge ? h-6 : h;
+    // A two-line pair shares one icon. Draw it after the lower hover fill.
+    bool lead = stacked || c.part != 2;
+    if (lead && (!stacked || c.part==2))
+        p.text(L"\uE9CA",x+3,stacked ? 0 : y,13,stacked ? visible.height : line,2,ink,DT_CENTER);
+    if (c.alignedTemp)
+    {
+        if (v.fill>=0) value+=L"C";
+        p.text(value,x+16,y,w-17,h,0,number,DT_CENTER);
+        return;
+    }
+    int label = lead ? 17 : 5;
+    // Retain the degree symbol even in the narrow fallback. Use the full
+    // unit where three digits and the suffix fit without moving the label.
+    if (w-label-28>=31 && v.fill>=0) value+=L"C";
+    p.text(v.caption,x+label,y,24,line,1,ink,DT_CENTER);
+    p.text(value,x+label+27,y,w-label-28,line,1,number);
+    if (gauge)
+    {
+        int row=y+h-6, length=w-label-6;
+        p.rect(x+label,row,length,3,1.5,p.t.fg,32);
+        if (v.fill>0) p.rect(x+label,row,clamp(v.fill*length/100,1,length),3,1.5,number,255);
+    }
+}
 void drawSlot(Rail &p, const Slot &c)
 {
     const int k=c.kind, x=c.x, y=c.y, w=c.w, h=c.h;
     auto v=reading(k,p.t,c.part);
-    bool darkInk=p.t.bg < 0x808080;
     DWORD ink=Widget::mix(p.t.muted,v.ink, k==0?220:136);
-    if (k==3)
-    {
-        int temp=v.fill;
-        ink=temp>=90 ? (darkInk?0xFF9785:0xC23425) : temp>=80 ? (darkInk?0xFFCA77:0xAB5300) : p.t.muted;
-    }
     if (highlight[k]>0 || pressed==k)
         p.rect(x+1,y+1,w-2,h-2,5,p.t.fg,pressed==k?44:int(24*highlight[k]));
-    if (space.vertical || (k==3 && w<44))
+    if (k==3) return drawTemperature(p,c,v);
+    if (space.vertical)
     {
         int half = h / 2;
-        p.text(k == 3 ? v.caption : W(labels[k]),x,y,w,half,h < 44 ? 5 : 3,ink,DT_CENTER);
+        p.text(W(XiText::shortMetrics[k]()),x,y,w,half,h < 44 ? 5 : 3,ink,DT_CENTER);
         p.text(v.value,x,y+half,w,h-half,h < 44 ? 5 : 0,p.t.fg,DT_CENTER);
         return;
     }
@@ -574,12 +616,6 @@ void drawSlot(Rail &p, const Slot &c)
     }
     W title=k==0?L"↓":v.caption;
     W value=k==0?v.secondary:v.value;
-    if (k==3 && visible.style==1 && (w>=74 || c.alignedTemp) && v.fill>=0) value+=L"C";
-    if (c.alignedTemp)
-    {
-        p.text(value,x,y,w,h,0,ink,DT_CENTER);
-        return;
-    }
     if (visible.style==1 && h==visible.height)
     {
         p.text(title,x,y,w,h/2,1,ink,DT_CENTER);
@@ -588,8 +624,7 @@ void drawSlot(Rail &p, const Slot &c)
     }
     int field=k==0?13:25, line=gauge?h-6:h;
     p.text(title,x+7,y,field,line,1,ink,DT_CENTER);
-    p.text(value,x+7+field+4,y,w-field-13,line,gauge || (k==3 && c.part)?1:0,
-           k==3 && ink!=p.t.muted?ink:p.t.fg);
+    p.text(value,x+7+field+4,y,w-field-13,line,gauge?1:0,p.t.fg);
 }
 void showLayer(HWND h, Surface &s, RECT r, int opacity)
 {
@@ -619,12 +654,12 @@ void paintStrip()
         p.rect(0,0,visible.width,visible.height,cfg.taskBackground==1?7:10,t.bg,
                cfg.taskBackground==1?64:MulDiv(cfg.taskOpacity,255,100));
     if (paused)
-        p.text(L"已暂停",0,0,visible.width,visible.height,4,t.muted,DT_CENTER);
+        p.text(XiText::paused(),0,0,visible.width,visible.height,4,t.muted,DT_CENTER);
     else
         for (int i=0; i<visible.count; ++i)
         {
             const Slot &c=visible.cells[i];
-            if (cfg.taskSeparators && i && c.y==0)
+            if (cfg.taskSeparators && i && c.y==0 && !(c.kind==3 && c.part==2))
                 p.rect(c.x,(visible.height-14)/2,1,14,.5,t.fg,47);
             drawSlot(p,c);
         }
@@ -642,8 +677,8 @@ void paintCard()
     fill_n(s.pixel, s.w * s.h, t.bg);
     p.mark(15, 21);
     p.pill(209, 18, 6, 6, 3, paused ? t.muted : t.accent[2]);
-    p.cn(L"实时概览", 45, 7, 110, 28, 14, t.fg, 600, DT_LEFT);
-    p.cn(paused ? L"已暂停" : L"正在统计", 221, 7, 55, 28, 12, t.muted, 400, DT_LEFT);
+    p.cn(XiText::overview(), 45, 7, 110, 28, 14, t.fg, 600, DT_LEFT);
+    p.cn(paused ? XiText::paused() : XiText::recording(), 221, 7, 55, 28, 12, t.muted, 400, DT_LEFT);
     for (int i = 0; i < amount; ++i)
     {
         int k = order[i], top = firstRow + rowH * i;
@@ -652,7 +687,7 @@ void paintCard()
         if (hoverLine == k || (hoverLine < 0 && hot == k))
             p.pill(7, top, cardW - 14, rowH - 1, 7, Widget::mix(t.bg, v.ink, 23));
         p.pill(17, top + 12, 3, 12, 1.5, v.ink);
-        p.cn(labels[k], 29, top, 50, rowH, 12, t.muted, 500, DT_LEFT);
+        p.cn(XiText::shortMetrics[k](), 29, top, 50, rowH, 12, t.muted, 500, DT_LEFT);
         if ((k == 1 || k == 2 || k == 4) && v.fill >= 0)
         {
             GdiFlush();
@@ -662,7 +697,7 @@ void paintCard()
         }
         p.cn(v.detail, 73, top, 198, rowH, 12, t.fg, 600, DT_RIGHT);
     }
-    p.cn(L"单击查看详情     ·     右键配置显示", 8, cardHeight() - 32, cardW - 16, 27, 11, t.muted);
+    p.cn(XiText::taskbarHint(), 8, cardHeight() - 32, cardW - 16, 27, 11, t.muted);
     Widget::corners(s, space.px(cfg.corners), t.edge);
 }
 void showCardFrame()
@@ -741,7 +776,7 @@ void hide()
     visible = {};
 }
 // Transient overlays can cover every monitor. Test only a foreground
-// candidate covering the taskbar's own display, and never inspect its title.
+// candidate covering this surface's own display, and never inspect its title.
 constexpr UINT_PTR confirmFull = 8;
 bool captureOverlay(const W &name, const wchar_t *exe, LONG_PTR ex)
 {
@@ -786,13 +821,13 @@ bool coversBarDisplay(RECT frame, RECT monitor, bool sameMonitor)
     return sameMonitor && frame.left <= monitor.left && frame.right >= monitor.right &&
            frame.top <= monitor.top && frame.bottom >= monitor.bottom;
 }
-HWND fullscreenCandidate()
+HWND fullscreenCandidate(HWND host)
 {
     HWND h = GetForegroundWindow();
-    if (!cfg.taskHide || !h || h == shell || h == wnd || h == GetDesktopWindow() || h == GetShellWindow() ||
+    if (!host || !h || h == shell || h == wnd || h == GetDesktopWindow() || h == GetShellWindow() ||
         !IsWindowVisible(h) || IsIconic(h))
         return nullptr;
-    auto monitor = MonitorFromWindow(shell, MONITOR_DEFAULTTONEAREST);
+    auto monitor = MonitorFromWindow(host, MONITOR_DEFAULTTONEAREST);
     MONITORINFO m{sizeof(m)};
     RECT r{};
     if (!GetMonitorInfoW(monitor, &m) || !GetWindowRect(h, &r) ||
@@ -827,7 +862,7 @@ HWND fullscreenCandidate()
 }
 bool shouldHide()
 {
-    HWND h = fullscreenCandidate();
+    HWND h = cfg.taskHide ? fullscreenCandidate(shell) : nullptr;
     bool changed = h != gate.candidate;
     bool result = gate.ready(h, GetTickCount64());
     if (changed && wnd)
@@ -1059,38 +1094,35 @@ void appendMenu(HMENU parent)
     HMENU m = CreatePopupMenu();
     if (!m)
         return;
-    AppendMenuW(m, cfg.taskbar ? MF_CHECKED : 0, 20, L"显示在任务栏");
+    AppendMenuW(m, cfg.taskbar ? MF_CHECKED : 0, 20, XiText::showTaskbar());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     for (int i = 0; i < 3; i++)
-        AppendMenuW(m, i == cfg.taskStyle ? MF_CHECKED : 0, 21 + i, styles[i]);
+        AppendMenuW(m, i == cfg.taskStyle ? MF_CHECKED : 0, 21 + i, XiText::styles[i]());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     for (int i = 0; i < 6; i++)
     {
         UINT flags = cfg.taskItems & (1 << i) ? MF_CHECKED : 0;
-        AppendMenuW(m, flags | (cfg.taskItems == (1 << i) ? MF_GRAYED : 0), 24 + i, labels[i]);
+        AppendMenuW(m, flags | (cfg.taskItems == (1 << i) ? MF_GRAYED : 0), 24 + i, XiText::metrics[i]());
     }
     if (HMENU temperature = CreatePopupMenu())
     {
-        const wchar_t *choices[] = { L"CPU 与 GPU", L"仅 CPU", L"仅 GPU" };
         for (int i = 0; i < 3; ++i)
-            AppendMenuW(temperature, i == cfg.taskTemperature ? MF_CHECKED : 0, 38 + i, choices[i]);
-        AppendMenuW(m, MF_POPUP | ((cfg.taskItems & 8) ? 0 : MF_GRAYED), (UINT_PTR)temperature, L"温度显示");
+            AppendMenuW(temperature, i == cfg.taskTemperature ? MF_CHECKED : 0, 38 + i, XiText::temperatureOptions[i]());
+        AppendMenuW(m, MF_POPUP | ((cfg.taskItems & 8) ? 0 : MF_GRAYED), (UINT_PTR)temperature, XiText::temperatureDisplay());
     }
     HMENU sortMenu = CreatePopupMenu();
     if (sortMenu)
     {
-        int before = offset;
         setOrder(cfg.taskItems);
-        offset = before < amount ? before : 0;
         for (int k : allOrder)
-            AppendMenuW(sortMenu, k == allOrder[0] ? MF_CHECKED : 0, 31 + k, labels[k]);
+            AppendMenuW(sortMenu, k == allOrder[0] ? MF_CHECKED : 0, 31 + k, XiText::metrics[k]());
         AppendMenuW(sortMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(sortMenu, 0, 37, L"恢复默认顺序");
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)sortMenu, L"移到首位");
+        AppendMenuW(sortMenu, 0, 37, XiText::resetOrder());
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)sortMenu, XiText::moveFirst());
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, cfg.taskHide ? MF_CHECKED : 0, 30, L"全屏时隐藏");
-    AppendMenuW(parent, MF_POPUP | (storageBusy() ? MF_GRAYED : 0), (UINT_PTR)m, L"任务栏组件");
+    AppendMenuW(m, cfg.taskHide ? MF_CHECKED : 0, 30, XiText::hideFullscreen());
+    AppendMenuW(parent, MF_POPUP | (storageBusy() ? MF_GRAYED : 0), (UINT_PTR)m, XiText::taskbar());
 }
 int hit(HWND h, LPARAM l)
 {
@@ -1177,26 +1209,6 @@ LRESULT CALLBACK hostProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_RBUTTONUP:
         hideCard();
         menu();
-        return 0;
-    case WM_MOUSEWHEEL:
-        wheel += GET_WHEEL_DELTA_WPARAM(wp);
-        if (amount && abs(wheel) >= WHEEL_DELTA)
-        {
-            int groupSize = 0;
-            for (int i = 0; i < visible.count; i++)
-                if (visible.cells[i].part != 2)
-                    ++groupSize;
-            if (groupSize >= amount)
-                groupSize = 1;
-            offset = ((offset - (wheel / WHEEL_DELTA) * groupSize) % amount + amount) % amount;
-            wheel %= WHEEL_DELTA;
-            hot = -1;
-            pressed = -1;
-            clearLight();
-            hoverLine = -1;
-            animateCard(false);
-            redraw();
-        }
         return 0;
     case WM_TIMER:
         if (wp == enter || wp == leave)

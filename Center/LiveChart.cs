@@ -93,14 +93,15 @@ public partial class App
         {
             points = history;
             metric = index;
-            string[] labels = ["CPU", "内存", "GPU", "磁盘", "网络"];
+            string[] labels = ["CPU", Loc.T("内存"), "GPU", Loc.T("磁盘"), Loc.T("网络")];
             string[] palette = app.Dark ? ["65ADFF","B796FF","36CEB9","FFB478"] :
                 ["206ADC","8146D9","008477","BC5B10"];
             int first = index < 3 ? index : index == 3 ? 0 : 2;
             var body = Col(6);
             value = Text("—", index < 3 ? (app.narrow ? 18 : 21) : 14, true, palette[first]);
-            caption = Text("等待采样", 12, false, app.Sub);
-            var title = Text(labels[index], 15, true);
+            caption = Text(Loc.T("等待采样"), 12, false, app.Sub);
+            if (index < 3) caption.TextWrapping = TextWrapping.Wrap;
+            var title = Text(index == 1 && app.narrow && Loc.English ? "RAM" : labels[index], 15, true);
             if (index < 3)
             {
                 Func<LivePoint, double> pick = index switch { 0 => p => p.Cpu, 1 => p => p.Ram, _ => p => p.Gpu };
@@ -132,34 +133,34 @@ public partial class App
         public void Update(LiveSample sample, bool network)
         {
             var p = sample.Point;
-            string missing = sample.Warming ? "正在采样…" : "计数器不可用";
+            string missing = sample.Warming ? Loc.T("正在采样…") : Loc.T("计数器不可用");
             switch (metric)
             {
                 case 0:
                     value.Text = Percent(p.Cpu);
-                    caption.Text = sample.Cores.Length > 0 ? $"{sample.Cores.Length} 个逻辑处理器" : missing;
+                    caption.Text = sample.Cores.Length > 0 ? (Loc.English ? Loc.Count(sample.Cores.Length, "logical processor", "logical processors") : $"{sample.Cores.Length} 个逻辑处理器") : missing;
                     break;
                 case 1:
                     value.Text = Percent(p.Ram);
-                    caption.Text = sample.Total > 0 ? $"{Size(sample.Used)} / {Size(sample.Total)}" : "内存信息不可用";
+                    caption.Text = sample.Total > 0 ? $"{Size(sample.Used)} / {Size(sample.Total)}" : Loc.T("内存信息不可用");
                     break;
                 case 2:
                     value.Text = Percent(p.Gpu);
-                    caption.Text = sample.Engine.Length > 0 ? $"最忙引擎  ·  {sample.Engine}" : missing;
+                    caption.Text = sample.Engine.Length > 0 ? (Loc.English ? $"Busiest engine  ·  {sample.Engine}" : $"最忙引擎  ·  {sample.Engine}") : missing;
                     break;
                 default:
                     bool disk = metric == 3;
-                    value.Text = (disk ? "读取  " : "下载  ") + Rate(disk ? p.Read : p.Down);
-                    extra!.Text = (disk ? "写入  " : "上传  ") + Rate(disk ? p.Write : p.Up);
+                    value.Text = (disk ? Loc.T("读取  ") : Loc.T("下载  ")) + Rate(disk ? p.Read : p.Down);
+                    extra!.Text = (disk ? Loc.T("写入  ") : Loc.T("上传  ")) + Rate(disk ? p.Write : p.Up);
                     scale = 0;
                     foreach (var item in points)
                     {
                         double high = disk ? double.MaxNumber(item.Read, item.Write) : double.MaxNumber(item.Down, item.Up);
                         if (high > scale) scale = high;
                     }
-                    bool ok = disk ? double.IsFinite(p.Read) || double.IsFinite(p.Write) : double.IsFinite(p.Down);
-                    caption.Text = ok ? "峰值 " + Rate(scale) : !disk && !network ? "网卡流量已关闭" :
-                        disk || sample.Warming ? missing : "没有可用的物理网卡";
+                    bool ok = disk ? double.IsFinite(p.Read) || double.IsFinite(p.Write) : double.IsFinite(p.Down) || double.IsFinite(p.Up);
+                    caption.Text = ok ? Loc.T("峰值 ") + Rate(scale) : !disk && !network ? Loc.T("网卡流量已关闭") :
+                        disk || sample.Warming ? missing : Loc.T("没有可用的物理网卡");
                     scale = Math.Max(1, scale);
                     break;
             }

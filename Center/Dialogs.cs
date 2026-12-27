@@ -94,7 +94,7 @@ public partial class App
         var close = Flat(Icon("\uE711", 14), () =>
         {
             if (openDialog == dialog && !dismissingDialog) dialog.Hide();
-        }, "关闭");
+        }, Loc.T("关闭"));
         close.Height = close.Width = 32;
         close.CornerRadius = new CornerRadius(8);
         close.FocusVisualPrimaryThickness = new Thickness(1);
@@ -125,6 +125,10 @@ public partial class App
             bool stacked = e.NewSize.Width < 310;
             Grid.SetRow(note,stacked ? 1 : 0);
             Grid.SetColumn(note,stacked ? 0 : 1);
+            Grid.SetColumnSpan(note,stacked ? 2 : 1);
+            Grid.SetColumnSpan(main,stacked ? 2 : 1);
+            note.MaxWidth = stacked ? double.PositiveInfinity : Math.Clamp(e.NewSize.Width * .42, 138, 230);
+            note.TextAlignment = stacked ? TextAlignment.Left : TextAlignment.Right;
             note.HorizontalAlignment = stacked ? HorizontalAlignment.Left : HorizontalAlignment.Right;
             note.Margin = new Thickness(0,stacked ? 4 : 0,0,0);
         };

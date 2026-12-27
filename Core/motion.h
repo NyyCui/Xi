@@ -163,7 +163,7 @@ struct Painter
     }
     void cn(const W &v, int x, int y, int w, int h, int size, DWORD c, int weight = 400, UINT align = DT_CENTER)
     {
-        text(v, x, y, w, h, size, c, weight, align, L"Microsoft YaHei UI");
+        text(v, x, y, w, h, size, c, weight, align, XiText::english ? L"Segoe UI" : L"Microsoft YaHei UI");
     }
     void icon(const W &v, int x, int y, int w, int h, int size, DWORD c)
     {
@@ -252,36 +252,37 @@ struct Painter
         U k = todayK, m = todayM, ms = todayMs;
         if (page)
             includePending(k, m, ms);
-        W labels[] = {L"CPU", L"RAM", L"下载"};
-        W values[] = {to_wstring(perf.cpu) + L"%", to_wstring(perf.ram) + L"%", cfg.net ? speed(perf.rx) : L"—"};
+        W labels[] = {L"CPU", L"RAM", XiText::download()};
+        auto percent = [](int n) { return n < 0 ? W(L"—") : to_wstring(n) + L"%"; };
+        W values[] = {percent(perf.cpu), percent(perf.ram), cfg.net ? speed(perf.rx) : L"—"};
         const wchar_t *glyphs[][3] = {
             {L"\uE950", L"\uE964", L"\uE896"}, {L"\uE765", L"\uE962", L"\uE823"}, {L"\uE8BF", L"\uE917", L"\uE8A9"}};
         if (page == 1)
         {
-            labels[0] = L"键盘";
-            labels[1] = L"鼠标";
-            labels[2] = L"活跃";
+            labels[0] = XiText::keyboard();
+            labels[1] = XiText::mouse();
+            labels[2] = XiText::active();
             values[0] = cfg.keys ? to_wstring(k) : L"—";
             values[1] = cfg.mouse ? to_wstring(m) : L"—";
-            values[2] = to_wstring(ms / 60000) + L" 分";
+            values[2] = to_wstring(ms / 60000) + XiText::minutes();
         }
         if (page == 2)
         {
-            labels[0] = L"今日";
-            labels[1] = L"连续";
-            labels[2] = L"前台";
-            values[0] = to_wstring(ms / 60000) + L" 分";
-            values[1] = to_wstring(activeMs / 60000) + L" 分";
+            labels[0] = XiText::today();
+            labels[1] = XiText::session();
+            labels[2] = XiText::foreground();
+            values[0] = to_wstring(ms / 60000) + XiText::minutes();
+            values[1] = to_wstring(activeMs / 60000) + XiText::minutes();
             values[2] = current.name.empty() ? L"—" : current.name;
         }
         if (paused && !expanded)
         {
             if (mode == 0)
-                cn(L"统计已暂停 · 右键继续", 0, 0, 302, 42, 14, t.muted);
+                cn(XiText::pausedBar(), 0, 0, 302, 42, 14, t.muted);
             else
             {
                 icon(L"\uE769", 0, 45, 76, 40, 19, t.muted);
-                cn(L"已暂停", 0, 85, 76, 28, 13, t.muted);
+                cn(XiText::paused(), 0, 85, 76, 28, 13, t.muted);
             }
             return;
         }
@@ -315,8 +316,8 @@ struct Painter
                     icon(glyphs[page][i], x, 0, 20, 42, 16, t.accent[i]);
                     if (i < 2 && !page)
                     {
-                        text(labels[i], x + 23, 0, 28, 42, 12, t.muted, 500);
-                        text(values[i], x + 51, 0, 35, 42, 14, t.fg, 600);
+                        text(labels[i], x + 20, 0, 28, 42, 12, t.muted, 500);
+                        text(values[i], x + 48, 0, 40, 42, 14, t.fg, 600);
                     }
                     else
                         cn(values[i], x + 24, 0, i == 2 ? 78 : 60, 42, 13, t.fg, 600);
@@ -344,28 +345,25 @@ struct Painter
                 pill(x + 2, 11, 60, 27, 6, t.tint);
             else
                 button(i, x + 2, 11, 60, 27);
-            cn(i == 0   ? L"状态"
-               : i == 1 ? L"键鼠"
-                        : L"时间",
-               x, 9, 64, 31, 13, i == page ? t.accent[0] : t.muted, i == page ? 600 : 400);
+            cn(XiText::tabs[i](), x, 9, 64, 31, 13, i == page ? t.accent[0] : t.muted, i == page ? 600 : 400);
         }
         button(Pin, 253, 9, 34, 31);
         icon(pinned ? L"\uE77A" : L"\uE718", 253, 9, 34, 31, 15, pinned ? t.accent[0] : t.muted);
         if (paused)
-            cn(L"暂停", 209, 9, 43, 31, 12, t.muted);
+            cn(XiText::pausedShort(), 209, 9, 43, 31, 12, t.muted);
         for (int i = 0; i < 3; i++)
         {
             int y = 48 + i * 46;
             icon(glyphs[page][i], 16, y, 23, 43, 17, t.accent[i]);
-            cn(labels[i], 48, y, 42, 43, 13, t.muted, 500, DT_LEFT);
+            cn(labels[i], 48, y, page ? 52 : 36, 43, 13, t.muted, 500, DT_LEFT);
             if (page == 0)
             {
-                text(values[i], 85, y, 85, 43, i == 2 ? 14 : 16, t.fg, 600, DT_LEFT);
+                text(values[i], 90, y, 82, 43, i == 2 ? 14 : 16, t.fg, 600, DT_LEFT);
                 GdiFlush();
                 spark(i, y);
             }
             else
-                cn(values[i], 92, y, 182, 43, 15, t.fg, 600, DT_RIGHT);
+                cn(values[i], 104, y, 170, 43, 15, t.fg, 600, DT_RIGHT);
         }
         GdiFlush();
         pill(15, 189, 270, 1, .5, t.edge);
@@ -373,9 +371,9 @@ struct Painter
         button(Mode, 155, 196, 85, 36);
         button(Preferences, 251, 196, 36, 36);
         mark();
-        cn(L"统计中心", 41, 195, 64, 38, 14, t.fg, 600);
+        cn(XiText::statistics(), 41, 195, 64, 38, 14, t.fg, 600);
         icon(L"\uE8A7", 104, 195, 22, 38, 12, t.muted);
-        cn(mode == 2 ? L"常规模式" : L"完全贴边", 155, 195, 85, 38, 13, t.muted);
+        cn(mode == 2 ? XiText::normalMode() : XiText::stripMode(), 155, 195, 85, 38, 13, t.muted);
         icon(L"\uE713", 251, 195, 36, 38, 16, t.muted);
     }
 };

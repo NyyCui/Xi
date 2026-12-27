@@ -8,10 +8,12 @@ public partial class App
     ProgressBar loadingLine=null!;
     int shown=-1, busyStamp;
     (int Period,long Start) shownDate;
-    bool waiting, renewing, switching, keepDates;
+    bool waiting, renewing, switching, shownLive;
+    int dateRows;
+    (int Period, DateTime Day) visiblePicker;
     readonly HashSet<string> openGroups=new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<(int Page,int Series,int Slot),double> previousBars=new();
-    record SavedPanel(int Id,StackPanel Panel,Border Plot,ToggleButton? Toggle,double Offset);
+    record SavedPanel(int Id, DateTime Day, StackPanel Panel, Border? Plot, ToggleButton? Toggle, double Offset);
     readonly List<SavedPanel> recentViews=new();
     (bool Tiny,bool Narrow,bool Short,bool Dense,bool Dark,string Accent) styleKey;
 
@@ -25,14 +27,15 @@ public partial class App
     void ClearViews() => recentViews.Clear();
     void RememberView()
     {
-        if(waiting || shown is not (0 or 2 or 3 or 4) || shown==page || lastPeriod==default) return;
+        if(waiting || shown is not (0 or 2 or 3 or 4) || shown==page ||
+            lastPeriod!=(From,To,dir) || shownDate!=(period,From) || visiblePicker!=(period,day)) return;
         recentViews.RemoveAll(x=>x.Id==shown);
         if(recentViews.Count>=2) recentViews.RemoveAt(0);
-        recentViews.Add(new(shown,content,overviewPlot,sampleToggle,scroll.VerticalOffset));
+        recentViews.Add(new(shown, day, content, shown==0 ? overviewPlot : null, sampleToggle, scroll.VerticalOffset));
     }
     bool RestoreView()
     {
-        var hit=recentViews.Find(x=>x.Id==page);
+        var hit=recentViews.Find(x=>x.Id==page && x.Day==day);
         if(hit==null || page==shown || reading!=null || flushPending) return false;
         recentViews.Remove(hit);
         RememberView();
@@ -41,7 +44,10 @@ public partial class App
         content=hit.Panel;
         scroll.Content=content;
         content.IsHitTestVisible=true;
-        overviewPlot=hit.Plot;
+        overviewPlot=hit.Plot!;
+        visiblePicker=(period,day);
+        dateRows=tiny?2:1;
+        shownLive=false;
         sampleToggle=hit.Toggle;
         shown=page;
         shownDate=(period,From);
@@ -93,6 +99,9 @@ public partial class App
     }
     void NewPanel()
     {
+        overviewPlot=null!;
+        sampleToggle=null;
+        dateRows=0;
         var old=content;
         content=Col(old.Spacing);
         content.Padding=old.Padding;
@@ -101,19 +110,21 @@ public partial class App
     void ShowReadError()
     {
         flushPending=false;
-        if(shown==page && shownDate==(period,From)) Info("刷新失败",Text("已保留上次的统计结果。请稍后再试。"));
+        if(shown==page && shownDate==(period,From)) Info(Loc.T("刷新失败"),Text(Loc.T("已保留上次的统计结果。请稍后再试。")));
         else
         {
             shown=-1;
             NewPanel();
             if(page==1) ResourceModes();
             if(page!=10) Dates();
-            Add(Panel("暂时无法读取统计",HeatmapNote("请检查存储位置或稍后重试。",Sub),Btn("重试",Refresh)));
+            Add(Panel(Loc.T("暂时无法读取统计"),HeatmapNote(Loc.T("请检查存储位置或稍后重试。"),Sub),Btn(Loc.T("重试"),Refresh)));
         }
     }
 
     void RenderPage()
     {
+        FlushTaskbar();
+        folderStop?.Cancel();
         StopLiveDashboard();
         readingHealth?.Cancel();
         reducedMotion=Opt("Low")!=0;
@@ -127,13 +138,13 @@ public partial class App
         start=period switch { 1=>day.AddDays(-((int)day.DayOfWeek+6)%7),2=>new DateTime(day.Year,day.Month,1),3=>new DateTime(day.Year,1,1),_=>day };
         end=period switch { 1=>start.AddDays(7),2=>start.AddMonths(1),3=>start.AddYears(1),_=>start.AddDays(1) };
         if(page==10){start=new DateTime(1971,1,1); end=DateTime.Today.AddDays(1);}
-        bool same=page==shown && shownDate==(period,From);
         bool isLive=page==1 && liveResources;
+        bool same=page==shown && shownDate==(period,From) && shownLive==isLive;
         bool staticPage=page is 8 or 11 || isLive;
         if(staticPage) { CancelRead();flushPending=false; }
         if(!staticPage && !EnsureData())
         {
-            if(shown!=page)
+            if(shown!=page || shownLive!=isLive)
             {
                 RememberView();
                 version++;
@@ -149,7 +160,13 @@ public partial class App
             {
                 // Keep the previous chart visible, but never let an old hit target
                 // drill into the newly requested date range.
-                for(int i=(tiny?2:1)+(page==1?1:0);i<content.Children.Count;i++) content.Children[i].IsHitTestVisible=false;
+                if (page != 10 && visiblePicker != (period,day))
+                {
+                    int at = page == 1 ? 1 : 0;
+                    for (int i=0; i<dateRows; i++) content.Children.RemoveAt(at);
+                    Dates(at);
+                }
+                for(int i=dateRows+(page==1?1:0);i<content.Children.Count;i++) content.Children[i].IsHitTestVisible=false;
             }
             StartLoading();
             return;
@@ -161,7 +178,8 @@ public partial class App
         int first=(tiny?2:1)+(page==1?1:0);
         double offset=shown==page?scroll.VerticalOffset:0;
         bool refresh=same && renewing && !switching;
-        keepDates=refresh && !isLive && page<10 && content.Children.Count>=first;
+        bool keepDates=refresh && !isLive && page<10 && content.Children.Count>=first &&
+            dateRows==(tiny?2:1) && visiblePicker==(period,day);
         if(!keepDates || page!=8) asyncSection=null;
         if(keepDates)
         {
@@ -170,6 +188,7 @@ public partial class App
         else NewPanel();
         shown=page;
         shownDate=(period,From);
+        shownLive=isLive;
         if(!same) previousBars.Clear();
         if(page==11) Settings();
         else
@@ -193,7 +212,7 @@ public partial class App
             }
         }
         if(switching && !same) Reveal(content,true);
-        switching=renewing=keepDates=false;
+        switching=renewing=false;
         ScrollTo(offset);
     }
 

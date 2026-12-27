@@ -50,16 +50,17 @@ public partial class App
         bool processV2;
         Dictionary<long,(ulong Rx, ulong Tx)> links = new(), nextLinks = new();
         readonly int processors = Math.Max(1, (int)GetActiveProcessorCount(ushort.MaxValue));
-        nint buffer, query, gpuCounter, coresCounter, diskRead, diskWrite;
-        int capacity;
-        long lastTotal, lastIdle, lastTick;
+        readonly CounterBuffer counters = new();
+        nint query, gpuCounter, coresCounter, diskRead, diskWrite;
+        long lastTotal, lastIdle;
+        SampleClock clock;
         bool initialized;
 
         public void Dispose()
         {
             if (query != 0) PdhCloseQuery(query);
-            if (buffer != 0) Marshal.FreeHGlobal(buffer);
-            query = buffer = 0;
+            counters.Dispose();
+            query = 0;
         }
 
         void Initialize()
@@ -135,7 +136,7 @@ public partial class App
             {
                 nextLinks.Clear();
                 double down = 0, up = 0;
-                bool measured = false;
+                bool received = false, sent = false;
                 int count = Marshal.ReadInt32(table);
                 for (int i = 0; i < count; i++)
                 {
@@ -143,42 +144,29 @@ public partial class App
                     if ((row.Flags & 1) == 0 || row.Type == 24 || row.Status != 1) continue;
                     nextLinks[row.Id] = (row.Received, row.Sent);
                     if (seconds <= 0 || !links.TryGetValue(row.Id, out var last)) continue;
-                    measured = true;
-                    if (row.Received >= last.Rx) down += row.Received - last.Rx;
-                    if (row.Sent >= last.Tx) up += row.Sent - last.Tx;
+                    if (row.Received >= last.Rx) { down += row.Received - last.Rx; received = true; }
+                    if (row.Sent >= last.Tx) { up += row.Sent - last.Tx; sent = true; }
                 }
                 (links, nextLinks) = (nextLinks, links);
-                return measured ? (down / seconds, up / seconds) : (double.NaN, double.NaN);
+                return (received ? down / seconds : double.NaN, sent ? up / seconds : double.NaN);
             }
             finally { FreeMibTable(table); }
         }
 
-        // Keep the same unmanaged buffer for all five wildcard arrays.
-        // NOCAP100 allows multicore CPU load before normalising to the machine.
-        IEnumerable<(string Key, double Value)> Processes(nint counter)
+        // PDH rates require two consecutive successful collections. The system
+        // CPU and adapter clocks are independent of a failed PDH query.
+        public struct SampleClock
         {
-            if (counter == 0) yield break;
-            for (int attempt = 0; attempt < 3; attempt++)
+            long lastTick;
+            bool collected;
+
+            public (double Seconds, bool Rates) Advance(long tick, bool success)
             {
-                uint bytes = (uint)capacity;
-                uint status = PdhGetFormattedCounterArray(counter, 0x200 | 0x8000, ref bytes, out uint count, buffer);
-                if (status == 0)
-                {
-                    int size = Marshal.SizeOf<Item>();
-                    if (count > capacity / size) yield break;
-                    for (int i = 0; i < count; i++)
-                    {
-                        var row = Marshal.PtrToStructure<Item>(buffer + size * i);
-                        if (row.name != 0 && row.status <= 1 && row.value >= 0 && double.IsFinite(row.value))
-                            yield return (Marshal.PtrToStringUni(row.name)!, row.value);
-                    }
-                    yield break;
-                }
-                if (bytes <= capacity || bytes > 16000000) yield break;
-                int next = Math.Min(16000000, (int)bytes + 16384);
-                var replacement = Marshal.AllocHGlobal(next);
-                if (buffer != 0) Marshal.FreeHGlobal(buffer);
-                (capacity, buffer) = (next, replacement);
+                long elapsed = tick - lastTick;
+                double seconds = lastTick > 0 && elapsed is > 0 and <= 12000 ? elapsed / 1000d : 0;
+                bool rates = seconds > 0 && success && collected;
+                (lastTick, collected) = (tick, success);
+                return (seconds, rates);
             }
         }
 
@@ -194,7 +182,7 @@ public partial class App
             current.Clear();
             names.Clear();
             groups.Clear();
-            foreach (var (key, id) in Processes(processId))
+            foreach (var (key, id) in counters.Read(processId, true))
             {
                 if (id <= 0 || key == "_Total") continue;
                 var software = catalog.Identify(id == 4 ? "System" : ImageName(key, processV2), null);
@@ -205,7 +193,7 @@ public partial class App
             }
             void Collect(nint counter)
             {
-                foreach (var (key, value) in Processes(counter))
+                foreach (var (key, value) in counters.Read(counter, true))
                 {
                     if (!names.TryGetValue(key, out string? group)) continue;
                     var item = groups[group];
@@ -229,8 +217,7 @@ public partial class App
             if (!initialized) Initialize();
             bool perfOk = query != 0 && PdhCollectQueryData(query) == 0;
             long tick = Environment.TickCount64;
-            double seconds = lastTick > 0 && tick - lastTick is > 0 and <= 12000 ? (tick - lastTick) / 1000d : 0;
-            lastTick = tick;
+            var (seconds, rates) = clock.Advance(tick, perfOk);
             bool valid = seconds > 0;
             double cpu = CpuLoad(valid);
             var memory = new MemoryStatus { Length = Marshal.SizeOf<MemoryStatus>() };
@@ -238,17 +225,17 @@ public partial class App
                 ? 100d * (memory.Total - memory.Available) / memory.Total : double.NaN;
             var (down, up) = Throughput(seconds);
             if (!perfOk) previous.Clear();
-            var apps = perfOk ? Rankings(valid) : [];
-            var (engine, gpu) = valid && perfOk ? Busiest(PerfArray(gpuCounter)) : ("", double.NaN);
-            var cores = valid && perfOk ? PerfArray(coresCounter)
+            var apps = perfOk ? Rankings(rates) : [];
+            var (engine, gpu) = rates ? Busiest(counters.Read(gpuCounter)) : ("", double.NaN);
+            var cores = rates ? counters.Read(coresCounter)
                 .Where(x => int.TryParse(x.key, out _) && double.IsFinite(x.value))
                 .Select(x => (Id: int.Parse(x.key), Load: Math.Clamp(x.value, 0, 100)))
                 .OrderBy(x => x.Id).ToArray() : [];
-            double Rate(nint counter) => valid && perfOk
-                ? PerfArray(counter).Where(x => x.key == "_Total" && x.value >= 0 && double.IsFinite(x.value))
+            double Rate(nint counter) => rates
+                ? counters.Read(counter).Where(x => x.key == "_Total" && x.value >= 0 && double.IsFinite(x.value))
                     .Select(x => x.value).FirstOrDefault(double.NaN) : double.NaN;
             return new(new(tick, cpu, ram, gpu, Rate(diskRead), Rate(diskWrite), down, up),
-                memory.Total, memory.Total - memory.Available, engine, cores, apps, !valid);
+                memory.Total, memory.Total - memory.Available, engine, cores, apps, !valid || perfOk && !rates);
         }
     }
 }

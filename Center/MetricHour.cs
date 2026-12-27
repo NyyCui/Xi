@@ -10,7 +10,7 @@ public partial class App
     void MetricHour(string title, int metricId, int h, string slot, string exact, bool missing,long? quarter=null)
     {
         if (closed || moving || openDialog != null) return;
-        if (missing) { Info(slot, Text("此时段没有可用采样。")); return; }
+        if (missing) { Info(slot, Text(Loc.T("此时段没有可用采样。"))); return; }
         bool level=metricId is 3 or 4 or 9;
         string expression = metricId switch
         {
@@ -42,7 +42,7 @@ public partial class App
             }
             var items = Col(10);
             items.Tag = "Xi.Distribution";
-            items.Children.Add(DialogSummary(title,exact,$"分钟采样  ·  {values.Count} 项"));
+            items.Children.Add(DialogSummary(title,exact,(Loc.English ? $"Minute samples  ·  {values.Count}" : $"分钟采样  ·  {values.Count} 项")));
             items.Children.Add(Batch(values, 12, (x, index) =>
             {
                 DateTime date = Local(x[0]);
@@ -52,7 +52,7 @@ public partial class App
                     long amount=metricId==10 ? (long)Convert.ToDouble(x[1]) : L(x[1]);
                     var quantity = Col(2);
                     var bytes = Text(Size(amount),14,true);
-                    var detail = Text($"{amount:N0} 字节",12,false,Sub);
+                    var detail = Text((Loc.English ? $"{amount:N0} bytes" : $"{amount:N0} 字节"),12,false,Sub);
                     bytes.TextAlignment = detail.TextAlignment = Microsoft.UI.Xaml.TextAlignment.Right;
                     quantity.Children.Add(bytes);
                     quantity.Children.Add(detail);
@@ -60,13 +60,13 @@ public partial class App
                 }
                 var sample=new Level(L(x[1]),L(x[2]),L(x[3]),L(x[4]));
                 var row=Col(3);
-                row.Children.Add(Pair(Text(label,14,true),Text($"平均 {sample.Mean:F1}%",14,true)));
-                string source=metricId!=9?"":L(x[5])==1 ? L(x[6])==1?"  ·  混合供电":"  ·  外接电源" : L(x[6])==1?"  ·  电池供电":"  ·  供电未知";
-                row.Children.Add(HeatmapNote($"最高 {sample.Peak}%（{Local(sample.At):HH:mm:ss}） ·  最低 {sample.Low}%  ·  {sample.Count} 次{source}",Sub));
+                row.Children.Add(Pair(Text(label,14,true),Text((Loc.English ? $"Avg {sample.Mean:F1}%" : $"平均 {sample.Mean:F1}%"),14,true)));
+                string source=metricId!=9?"":L(x[5])==1 ? L(x[6])==1?Loc.T("  ·  混合供电"):Loc.T("  ·  外接电源") : L(x[6])==1?Loc.T("  ·  电池供电"):Loc.T("  ·  供电未知");
+                row.Children.Add(HeatmapNote((Loc.English ? $"Peak {sample.Peak}% at {Local(sample.At):HH:mm:ss} · Low {sample.Low}% · Samples {sample.Count}{source}" : $"最高 {sample.Peak}%（{Local(sample.At):HH:mm:ss}） ·  最低 {sample.Low}%  ·  {sample.Count} 次{source}"),Sub));
                 return DialogListRow(row,index);
             }));
             Info(slot, items, "\uE9D9");
         }
-        catch (SqliteException) { Info(slot, Text("暂时无法读取此时段的分钟采样，请稍后刷新。")); }
+        catch (SqliteException) { Info(slot, Text(Loc.T("暂时无法读取此时段的分钟采样，请稍后刷新。"))); }
     }
 }

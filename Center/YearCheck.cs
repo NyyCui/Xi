@@ -78,7 +78,7 @@ public partial class App
             log.Add($"Usage {minutes} rows  {watch.ElapsedMilliseconds} ms  {allocated} allocated bytes");
             Require(year.Points.Count == 0 && year.Apps.Count == 1 && year.Apps[0].Members.Count == 2, "Retention/grouping");
             Require(year.Apps[0].RecentMinutes.Count == 30 && year.Ms == minutes * 60000 &&
-                year.Focus == year.Ms && year.PeakKeys == 2 && year.Keys == minutes * 2 && year.Clicks == minutes, "Usage");
+                year.SingleAppFocus == year.Ms && year.Focus == 0 && year.PeakKeys == 2 && year.Keys == minutes * 2 && year.Clicks == minutes, "Usage");
             Require(Enumerable.Range(0, 12).Sum(i => year.Bins[i, 3]) == year.Ms, "Stack series");
             // A second, tiny mixed-history fixture has one old reading, a short
             // spike, a partial minute and a missing hour. Never edit live data.

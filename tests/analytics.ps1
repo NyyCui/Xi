@@ -15,8 +15,11 @@ $project = Join-Path $work 'AnalyticsTest.csproj'
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Center/AnalyticsModel.cs" />
+    <Compile Include="../../Center/HistoryIndex.cs" />
     <Compile Include="../../Center/SoftwareLedger.cs" />
+    <Compile Include="../../Center/FocusAnalysis.cs" />
     <Compile Include="../../Center/HeatmapData.cs" />
+    <Compile Include="../../Center/Loc*.cs" />
     <Compile Include="../../tests/AnalyticsTests.cs" />
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.9" />
     <PackageReference Include="SQLitePCLRaw.provider.winsqlite3" Version="2.1.11" />

@@ -105,6 +105,8 @@ int main()
             extrasTick();
         }
         check(events.size() == 1 && notices.size() == 1, "sustained CPU");
+        XiText::selectLanguage(2);
+        Activity::highNotice = true;
         sampleClock += 120000;
         for (int j = 0; j < 36; j++)
         {
@@ -115,6 +117,7 @@ int main()
         sampleClock += 5000;
         extrasTick();
         check(events.size() == 2, "new high interval");
+        check(events[0] == events[1] && notices.back().starts_with(L"High CPU usage"), "localized notice, stable event data");
         auto data = make_unique<TrafficSample::Stats>();
         EVENT_RECORD e{};
         e.UserContext = data.get();

@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 
@@ -129,9 +130,45 @@ public partial class App
         }
     }
 
+    static void CheckFolderSnapshots()
+    {
+        using var stop = new CancellationTokenSource();
+        string parent = Directory.CreateTempSubdirectory("XiScan-").FullName;
+        try
+        {
+            string root = Directory.CreateDirectory(System.IO.Path.Combine(parent, "scan")).FullName;
+            FolderResult Read() => ScanFolder(root, parent, stop.Token);
+            if (Read().Compared || !Read().Compared) throw new Exception("Missing empty scan");
+            File.WriteAllBytes(System.IO.Path.Combine(root, "a"), new byte[100]);
+            foreach (var folder in new[] { "根目录文件", "Root files" })
+            {
+                var path = Directory.CreateDirectory(System.IO.Path.Combine(root, folder));
+                File.WriteAllBytes(System.IO.Path.Combine(path.FullName,"test"), new byte[27]);
+            }
+            var sample = Read();
+            if (sample.Rows.Length != 3 || sample.Rows[0] != new FolderRow("", 100, 100))
+                throw new Exception("Localized names merged");
+            File.Delete(System.IO.Path.Combine(root,"a"));
+            if (Read().Rows[0] != new FolderRow("", 0, -100)) throw new Exception("Deleted files missing");
+            Directory.Delete(System.IO.Path.Combine(root, "Root files"), true);
+            File.WriteAllBytes(System.IO.Path.Combine(root,"second"), new byte[27]);
+            var renamed = Read();
+            if (!renamed.Rows.Contains(new FolderRow("Root files",0,-27)) ||
+                !renamed.Rows.Contains(new FolderRow("",27,27))) throw new Exception("Root label collision");
+            stop.Cancel();
+            try { Read(); throw new Exception("Uncancelled folder scan"); }
+            catch (OperationCanceledException) { }
+            if (Directory.GetFiles(parent).Length != 1 ||
+                ScanFolder(root,parent,default).Rows.Any(x => x.Delta != 0)) throw new Exception("Changed snapshot");
+        }
+        finally { Directory.Delete(parent, true); }
+    }
+
     async Task CheckFeatures()
     {
         var report = new List<string>();
+        await Task.Run(CheckFolderSnapshots);
+        report.Add("PASS folder scans, localization, large deltas, cancellation and empty folders");
         void Check(bool ok, string label)
         {
             if (!ok) throw new InvalidOperationException(label);
@@ -199,11 +236,26 @@ public partial class App
         toggle.IsOn = true;
         await Task.Delay(200);
         Check(Opt("Taskbar") == 1 && Opt("TaskStyle",1) == 1, "first enable uses B");
+        var temperaturePicker = Elements<ComboBox>(card).Single(c => AutomationProperties.GetName(c) == "任务栏温度显示");
         foreach (int i in new[] { 0,2,1 })
         {
             var b = Elements<Button>(card).First(b => b.Content is string s && s.StartsWith((char)('A'+i)));
             await Press(b);
             Check(Opt("TaskStyle",1) == i,"taskbar style " + i);
+            foreach (int selection in new[] { 1, 2, 0 })
+            {
+                temperaturePicker.SelectedIndex = selection;
+                await Task.Delay(80);
+                root.UpdateLayout();
+                var preview = Elements<Viewbox>(card).Single(v =>
+                    Elements<FontIcon>(v).Any(icon => AutomationProperties.GetName(icon) == "温度"));
+                var readings = Elements<TextBlock>(preview).Where(t => t.ActualWidth>0 && !t.IsTextTrimmed)
+                    .Select(t => t.Text).ToArray();
+                Check(readings.Contains("23%") && readings.Contains("16%") &&
+                    readings.Contains("52°C") == (selection != 2) &&
+                    readings.Contains("45°C") == (selection != 1),
+                    $"taskbar load and temperature preview {i}/{selection}");
+            }
             await Capture("preview-" + i,card);
         }
         var fold = Elements<Expander>(card).Single();
@@ -217,8 +269,15 @@ public partial class App
             await Task.Delay(100);
             Check(Opt("TaskBackground")==mode,"taskbar background "+mode);
         }
+        var opacity = Elements<Slider>(fold).Single();
+        int savedOpacity = Opt("TaskOpacity",92);
+        opacity.Value = 63;
+        opacity.Value = 79;
         toggle.IsOn = false;
-        await Task.Delay(160);
+        Check(Opt("TaskOpacity") == 79, "last opacity saved before hidden");
+        Save("TaskOpacity", savedOpacity);
+        await Task.Delay(200);
+        Check(Opt("TaskOpacity") == savedOpacity, "old opacity timer stopped");
         Check(!Elements<Expander>(card).Any(),"taskbar details released");
         var search = Elements<TextBox>(content.Children[0]).First();
         search.Text = "导出";
@@ -237,13 +296,15 @@ public partial class App
         if (Environment.GetCommandLineArgs().Contains("--amd-test"))
         {
             var checkTemp = Elements<Button>(content).Single(b => b.Content as string == "检测温度");
-            int saved = Opt("EnhancedTemp");
+            var saved = (Opt("CpuTempSource",-1), Opt("TempSource",-1), Opt("EnhancedTemp",-1));
             await Press(checkTemp);
             for(int n=0;n<190 && !checkTemp.IsEnabled;n++) await Task.Delay(100);
-            var reading = Elements<TextBlock>(content).FirstOrDefault(t=>t.Text.EndsWith("°C") &&
+            var reading = Elements<TextBlock>(content).FirstOrDefault(t=>AutomationProperties.GetAutomationId(t) == "CpuTemperature" && t.Text.EndsWith("°C") &&
                 int.TryParse(t.Text[..^2],out int degrees) && degrees > 0);
-            Check(checkTemp.IsEnabled && saved==Opt("EnhancedTemp") && reading!=null, "temperature detection via settings");
+            Check(checkTemp.IsEnabled && saved == (Opt("CpuTempSource",-1), Opt("TempSource",-1), Opt("EnhancedTemp",-1)) &&
+                CpuProbeMode == 1 && reading!=null, "automatic CPU reading via settings");
             report.Add("PASS automatic temperature reading " + reading!.Text);
+            await Capture("temperatures-real",content.Children.First(c => Elements<Button>(c).Contains(checkTemp)));
         }
         var databaseFold=content.Children.OfType<Expander>().Single(x=>x.Header as string=="数据库管理");
         Check(!databaseFold.IsExpanded, "database closed by default");
@@ -341,6 +402,11 @@ public partial class App
         Go(5); await AwaitPage();
         await Task.Delay(260);
         await Capture("network");
+        await CheckNetworkPlan();
+        report.Add("PASS network dashboard");
+        await CheckTimePlan();
+        report.Add("PASS application dashboard");
+        report.Add("PASS focus and activity timeline");
         Go(3);
         await AwaitPage();
         var firstContent=content;
@@ -370,19 +436,41 @@ public partial class App
         report.Add("PASS per-app heatmap, day bounds, duplicate PIDs, alias grouping and switches");
         if (Environment.GetCommandLineArgs().Contains("--amd-test"))
         {
-            var before = (Opt("TempSource"), Opt("EnhancedTemp"));
-            var trial = await ProbeHardware(true, false, true);
+            int mode = CpuProbeMode;
+            Check(mode == 1, "Automatic by default");
+            var trial = await Task.Run(() => ReadOnce(false, mode, temperaturesOnly: true));
             Check(trial.CpuSource == 2 && trial.SensorStatus == 1 && trial.CpuTemp is > 0 and <= 135,
                 "AMD ADL CPU temperature");
-            Check(before == (Opt("TempSource"), Opt("EnhancedTemp")), "AMD probe preserves preferences");
+            Check(mode == CpuProbeMode, "AMD probe preserves preferences");
             using var stream = new SensorSession();
-            var live = await stream.Read(false, 2);
-            var next = await stream.Read(false, 2);
+            var live = await stream.Read(false, mode);
+            var next = await stream.Read(false, mode);
             Check(live.CpuSource == 2 && next.CpuSource == 2 && next.Time > live.Time, "reusable AMD worker");
-            report.Add($"PASS AMD ADL CPU {trial.CpuTemp}, {live.CpuTemp}, {next.CpuTemp} C, GPU {next.GpuTemp} C");
+            report.Add($"PASS automatic AMD ADL CPU {trial.CpuTemp}, {live.CpuTemp}, {next.CpuTemp} C, GPU {next.GpuTemp} C");
         }
+        int[] reply = [20,4100,60,-1,17,59,-1,-1,35,4000,29,-1,-1,0,3,1,1,0x10DE];
+        for (int sourceId=1; sourceId<=6; sourceId++)
+        {
+            reply[14] = sourceId;
+            Check(ValidSensors(reply,1) && ValidSensors(reply,ProbeMode(sourceId,true)) &&
+                ValidSensors(reply,7)==(sourceId!=2), "Sensor protocol and routing " + sourceId);
+        }
+        foreach (int sourceId in new[] { 7, 8 })
+        {
+            reply[14]=sourceId;
+            Check(ValidSensors(reply,1) && !ValidSensors(reply,7) && !ValidSensors(reply,2) &&
+                CpuOrigin(sourceId) != CpuOrigin(0), "Automatic-only OEM reading " + sourceId);
+        }
+        reply[14]=9;
+        Check(!ValidSensors(reply,1) && ProbeMode(2,false)==1 && ProbeMode(0,false)==1 &&
+            ProbeMode(7,true)==7, "Unknown ID rejected, Intel automatic and shared-only modes");
+        reply[14]=4;
+        Check(!ValidSensors(reply,3) && GpuOrigin(1,0x10DE).Contains("NVIDIA") &&
+            GpuOrigin(1,0x1002).Contains("AMD") && GpuOrigin(1,0x8086).Contains("Intel"), "Source pinning and GPU vendors");
+        reply[5]=360;
+        Check(!ValidSensors(reply,1),"Corrupt GPU temperature rejected");
         await CheckTemperatureUi();
-        report.Add("PASS temperature sources, opt-in and diagnostics");
+        report.Add("PASS automatic temperature, manual sources and diagnostics");
         await CheckLiveUi();
         report.Add("PASS live resources and sampling lifecycle");
         await CheckHealthUi();

@@ -39,7 +39,7 @@ public partial class App
         LiveSample? sample;
         CancellationTokenSource? session;
         int order, coreCount;
-        bool paused, listening, disposed;
+        bool paused, suspended, listening, disposed;
         public StackPanel Root { get; }
         public event Action<bool>? PauseChanged;
         public LiveView(App owner)
@@ -51,24 +51,25 @@ public partial class App
             seconds = slow ? 4 : 2;
             network = app.Opt("Network", 1) != 0;
             Root = Col(app.dense ? 9 : 12);
-            status = Text("正在采样…", 13, false, app.Sub);
-            pause = app.Btn("暂停", Toggle);
+            status = Text(Loc.T("正在采样…"), 13, false, app.Sub);
+            status.TextWrapping = TextWrapping.Wrap;
+            pause = app.Btn(Loc.T("暂停"), Toggle);
             pause.MinWidth = 70;
             pause.Padding = new Thickness(10, 4, 10, 4);
             var label = new Border { Background = Brush(app.Accent), Width = 7, Height = 7, CornerRadius = new(4) };
-            Root.Children.Add(Pair(Row(label, status), pause));
+            Root.Children.Add(Pair(Leading(label, status), pause));
             charts = Enumerable.Range(0, 5).Select(i => new LiveChart(app, points, i)).ToArray();
             Root.Children.Add(app.Columns([charts[0].Card, charts[1].Card, charts[2].Card], 3, !app.tiny));
             Root.Children.Add(app.Columns([charts[3].Card, charts[4].Card], 2));
-            cores = new Expander { Header = "逻辑处理器", HorizontalAlignment = HorizontalAlignment.Stretch,
+            cores = new Expander { Header = Loc.T("逻辑处理器"), HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
             cores.Expanding += (_, _) => UpdateCores(true);
             Root.Children.Add(cores);
             var list = Col(11);
-            rankTitle = Text("应用排行", 16, true);
+            rankTitle = Text(Loc.T("应用排行"), 16, true);
             if (app.tiny) { list.Children.Add(rankTitle); list.Children.Add(sorting); }
             else list.Children.Add(Pair(rankTitle, sorting));
-            noRows = Text("等待采样", 13, false, app.Sub);
+            noRows = Text(Loc.T("等待采样"), 13, false, app.Sub);
             list.Children.Add(noRows);
             for (int i = 1; i <= 5; i++)
             {
@@ -117,7 +118,7 @@ public partial class App
             if (coreCount != values.Length)
             {
                 coreCount = values.Length;
-                cores.Header = $"逻辑处理器  ·  {coreCount}";
+                cores.Header = (Loc.English ? $"Logical processors  ·  {coreCount}" : $"逻辑处理器  ·  {coreCount}");
             }
             if (levels.Count != values.Length)
             {
@@ -147,12 +148,12 @@ public partial class App
         void Select(int index)
         {
             order = index;
-            sorting.Child = app.Segments(["CPU", "内存", "读取", "写入"], order, Select);
+            sorting.Child = app.Segments(["CPU", Loc.T("内存"), Loc.T("读取"), Loc.T("写入")], order, Select);
             var hint = order switch
             {
-                0 => "合并同一应用的进程，按整机 CPU 占比排序。",
-                1 => "按工作集合计排序，共享内存可能重复计算。",
-                _ => "进程 I/O 包含文件、网络和设备读写。"
+                0 => Loc.T("合并同一应用的进程，按整机 CPU 占比排序。"),
+                1 => Loc.T("按工作集合计排序，共享内存可能重复计算。"),
+                _ => Loc.T("进程 I/O 包含文件、网络和设备读写。")
             };
             ToolTipService.SetToolTip(rankTitle,hint);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(rankTitle,hint);
@@ -166,8 +167,8 @@ public partial class App
             var sorted = sample.Apps.Where(a => Score(a) > 0)
                 .OrderByDescending(Score).ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase).Take(ranks.Count).ToArray();
             noRows.Visibility = sorted.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (sorted.Length == 0) noRows.Text = sample.Warming ? "正在采样…" : sample.Apps.Length == 0 ?
-                "应用计数器不可用" : "当前没有活动";
+            if (sorted.Length == 0) noRows.Text = sample.Warming ? Loc.T("正在采样…") : sample.Apps.Length == 0 ?
+                Loc.T("应用计数器不可用") : Loc.T("当前没有活动");
             for (int i = 0; i < ranks.Count; i++)
             {
                 var row = ranks[i];
@@ -175,7 +176,7 @@ public partial class App
                 if (i >= sorted.Length) continue;
                 var item = sorted[i];
                 row.Title.Text = item.Name;
-                row.Count.Text = $"{item.Count} 个进程";
+                row.Count.Text = (Loc.English ? $"{item.Count} {(item.Count == 1 ? "process" : "processes")}" : $"{item.Count} 个进程");
                 row.Value.Text = order switch
                 {
                     0 => item.Cpu < .1 ? "<0.1%" : $"{item.Cpu:F1}%",
@@ -188,7 +189,7 @@ public partial class App
 
         public void Present(LiveSample next)
         {
-            if (disposed || paused) return;
+            if (disposed || suspended) return;
             sample = next;
             points.RemoveAll(p => next.Point.Tick - p.Tick > 60000);
             if (points.Count >= 32) points.RemoveAt(0);
@@ -196,15 +197,14 @@ public partial class App
             foreach (var chart in charts) chart.Update(next, network);
             UpdateRanks();
             UpdateCores();
-            status.Text = next.Warming ? "正在采样…" : $"过去 60 秒  ·  每 {seconds} 秒更新";
+            status.Text = next.Warming ? Loc.T("正在采样…") : (Loc.English ? $"Last 60 s  ·  Updates every {seconds} s" : $"过去 60 秒  ·  每 {seconds} 秒更新");
         }
 
         void Toggle()
         {
             paused = !paused;
-            pause.Content = paused ? "继续" : "暂停";
-            PauseChanged?.Invoke(paused);
-            if (paused) status.Text = "已暂停";
+            pause.Content = paused ? Loc.T("继续") : Loc.T("暂停");
+            if (paused) status.Text = Loc.T("已暂停");
             Sync();
         }
 
@@ -219,15 +219,30 @@ public partial class App
         void OnWindowChanged(AppWindow sender, AppWindowChangedEventArgs args) => Sync();
         void Sync()
         {
-            if (disposed || app.test || !listening) return;
-            if (paused || app.closed || app.moving || !app.liveResources || app.page != 1 ||
-                !app.win.AppWindow.IsVisible ||
-                app.win.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized })
+            if (disposed || app.closed || (!app.test && !listening)) return;
+            SetVisible(app.test || app.win.AppWindow.IsVisible &&
+                app.win.AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized });
+        }
+
+        void Suspend(bool value)
+        {
+            if (suspended == value) return;
+            suspended = value;
+            PauseChanged?.Invoke(value);
+        }
+
+        // Window visibility and the user's pause choice are independent.
+        // Stop both workers immediately and resume only when both allow it.
+        public void SetVisible(bool visible)
+        {
+            if (disposed) return;
+            Suspend(!visible || paused || app.closed || app.moving || !app.liveResources || app.page != 1);
+            if (suspended)
             {
                 Cancel();
                 return;
             }
-            if (session != null) return;
+            if (app.test || session != null) return;
             points.Clear();
             session = new();
             _ = Run(session);
@@ -241,6 +256,7 @@ public partial class App
         {
             if (disposed) return;
             disposed = true;
+            Suspend(true);
             PauseChanged = null;
             Root.Loaded -= OnLoaded;
             Root.Unloaded -= OnUnloaded;
@@ -255,7 +271,7 @@ public partial class App
             var token = owner.Token;
             try
             {
-                status.Text = "正在采样…";
+                status.Text = Loc.T("正在采样…");
                 await app.liveGate.WaitAsync(token);
                 try
                 {
@@ -282,9 +298,9 @@ public partial class App
             {
                 if (session != owner || disposed) return;
                 paused = true;
-                status.Text = "采样中断，请稍后重试";
-                pause.Content = "重试";
-                PauseChanged?.Invoke(true);
+                status.Text = Loc.T("采样中断，请稍后重试");
+                pause.Content = Loc.T("重试");
+                Suspend(true);
             }
             finally
             {

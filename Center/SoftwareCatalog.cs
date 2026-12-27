@@ -5,7 +5,12 @@ using Path = System.IO.Path;
 
 namespace Xi;
 
-internal sealed record Software(string Key, string Title, string Category, string? Path, int Priority);
+internal sealed record Software(string Key, string OriginalTitle, string Category, string? Path, int Priority)
+{
+    // Translate built-in aliases only. Titles read from other programs are data.
+    public string Title => Loc.English && (Key == "unknown" || Key.StartsWith("app:", StringComparison.Ordinal))
+        ? Loc.T(OriginalTitle) : OriginalTitle;
+}
 
 // Used only by background work in the statistics center. No registry enumeration,
 // network lookup, recursive disk scanning or loading of application code.

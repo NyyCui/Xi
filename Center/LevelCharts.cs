@@ -16,11 +16,11 @@ public partial class App
         0=>Dark?"70B2FF":"236FDE",1=>Dark?"BA9AFF":"8051D6",_=>Dark?"55DCC5":"008574"
     };
     static string SlotLabel(int range,DateTime from,int i)=>range switch {
-        0=>$"{i:00}:00 – {i+1:00}:00",3=>from.AddMonths(i).ToString("yyyy 年 M 月"),
-        _=>from.AddDays(i).ToString("M 月 d 日 ddd")
+        0=>$"{i:00}:00 – {i+1:00}:00",3=>from.AddMonths(i).ToString(Loc.T("yyyy 年 M 月"),Loc.Culture),
+        _=>from.AddDays(i).ToString(Loc.T("M 月 d 日 ddd"),Loc.Culture)
     };
     static string AxisLabel(int range,DateTime from,int i)=>range switch {
-        0=>i.ToString("00"),1=>from.AddDays(i).ToString("ddd"),2=>(i+1).ToString(),_=>(i+1)+"月"
+        0=>i.ToString("00"),1=>from.AddDays(i).ToString("ddd",Loc.Culture),2=>(i+1).ToString(),_=>Loc.English?from.AddMonths(i).ToString("MMM",Loc.Culture):(i+1)+"月"
     };
     static void Place(Canvas canvas,FrameworkElement element,double x,double y)
     {
@@ -81,19 +81,22 @@ public partial class App
     UIElement LevelTile(int series,bool peak)
     {
         var data=perf.Overall[series];
-        string name=series==0?"CPU":"内存";
+        string name=series==0?"CPU":Loc.T("内存");
         string ink=LevelInk(series);
         string value=data.Count==0?"—":$"{(peak?data.Peak:data.Mean):F1}%";
-        var label=Text(name+(peak?" 峰值":" 均值"),13,false,Sub);
+        string labelText = Loc.English ? (peak ? "Peak " : "Avg ") + name : name + (peak ? " 峰值" : " 均值");
+        var label=Text(labelText,13,false,Sub);
         var marker=new Border {Width=8,Height=8,CornerRadius=new CornerRadius(4),
             BorderBrush=Brush(ink),BorderThickness=new Thickness(2),Background=Brush(peak?Card:ink)};
         var stack=Col(5);
-        stack.Children.Add(Row(marker,label));
+        var heading = Row(marker,label);
+        if (Loc.English) heading.Spacing=6;
+        stack.Children.Add(heading);
         var number=Text(value,23,true);
         if(peak || data.Count==0)
         {
             stack.Children.Add(number);
-            stack.Children.Add(Text(data.Count==0?"暂无采样":"首次达到  "+Local(data.At).ToString(period==0?"HH:mm:ss":"MM-dd HH:mm"),12,false,Sub));
+            stack.Children.Add(Text(data.Count==0?Loc.T("暂无采样"):Loc.T("首次达到  ")+Local(data.At).ToString(period==0?"HH:mm:ss":"MM-dd HH:mm"),12,false,Sub));
         }
         else
         {
@@ -102,8 +105,16 @@ public partial class App
             int first=Array.FindIndex(samples,s=>s.Count>0), last=Array.FindLastIndex(samples,s=>s.Count>0);
             DrawLevels(spark,samples,false,ink,Card,
                 i=>first==last?spark.Width/2:2+(i-first)*(spark.Width-4)/(last-first),v=>24-v*.22,true);
-            stack.Children.Add(Pair(number,spark));
-            stack.Children.Add(Text($"{data.Count:N0} 次有效采样",12,false,Sub));
+            var reading=Pair(number,spark);
+            // Keep the numeric reading visible as the pane changes width.
+            reading.SizeChanged += (_,e) =>
+            {
+                number.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+                spark.Visibility=e.NewSize.Width >= number.DesiredSize.Width + spark.Width + reading.ColumnSpacing
+                    ? Visibility.Visible : Visibility.Collapsed;
+            };
+            stack.Children.Add(reading);
+            stack.Children.Add(Text((Loc.English ? $"Samples  ·  {data.Count:N0}" : $"{data.Count:N0} 次有效采样"),12,false,Sub));
         }
         return Panel("",stack);
     }
@@ -117,8 +128,8 @@ public partial class App
         string Slot(int i)=>fine ? $"{Local(first+i*900):HH:mm} – {Local(first+(i+1)*900):HH:mm}" : SlotLabel(range,from,i);
         var data=fine?snapshot.Quarters:Enumerable.Range(0,count).Select(i=>snapshot.Levels[series,i]).ToArray();
         var total=snapshot.Overall[series];
-        string title=series switch {0=>"CPU 占用",1=>"内存占用",_=>"电池电量"};
-        if(total.Count==0) return Panel(title,Empty("此时段没有有效采样。"));
+        string title=series switch {0=>Loc.T("CPU 占用"),1=>Loc.T("内存占用"),_=>Loc.T("电池电量")};
+        if(total.Count==0) return Panel(title,Empty(Loc.T("此时段没有有效采样。")));
         int selected=levelModes[series];
         string ink=LevelInk(series), rim=Card;
         string peakInk=series switch{0=>Dark?"B7D7FF":"264A93",1=>Dark?"E2D0FF":"573590",_=>Dark?"B0F7DE":"175F58"};
@@ -126,14 +137,14 @@ public partial class App
         double bestMean=data.Max(z=>z.Mean);
         var metricLabel=Text("",12,true,peakInk);
         if(!tiny)top.Children.Add(metricLabel);
-        var meanKey=Text("━━  均值",12,true,ink);
-        var peakKey=Text("┄┄  峰值",12,true,peakInk);
+        var meanKey=Text(Loc.T("━━  均值"),12,true,ink);
+        var peakKey=Text(Loc.T("┄┄  峰值"),12,true,peakInk);
         var modes=Row();
         modes.Spacing=2;
         var selector=new Border{Child=modes,Background=Brush(Dark?"303B4E":"EDF2FA"),CornerRadius=new CornerRadius(8),
             Padding=new Thickness(3),HorizontalAlignment=HorizontalAlignment.Left};
         var header=Col(6);
-        if(tiny){header.Children.Add(top);header.Children.Add(selector);}
+        if(tiny || (Loc.English && narrow)){header.Children.Add(top);header.Children.Add(selector);}
         else header.Children.Add(Pair(top,selector));
         var plot=new Canvas{Height=shortWindow?165:202,Background=Brush("000000"),Tag="Xi.Action"};
         plot.Background.Opacity=0;
@@ -194,7 +205,7 @@ public partial class App
         string PowerNote(int i)
         {
             var supply=fine?snapshot.QuarterPower[i]:snapshot.Power[i];
-            return supply.Plugged>0 ? supply.Battery>0?"混合供电":"外接电源" : supply.Battery>0?"电池供电":"供电未知";
+            return supply.Plugged>0 ? supply.Battery>0?Loc.T("混合供电"):Loc.T("外接电源") : supply.Battery>0?Loc.T("电池供电"):Loc.T("供电未知");
         }
         void Hover(int i)
         {
@@ -203,13 +214,13 @@ public partial class App
             var item=data[i];
             var lines=Col(3);
             lines.Children.Add(Text(Slot(i),13,true));
-            if(item.Count==0) lines.Children.Add(Text("无有效采样",12,false,Sub));
+            if(item.Count==0) lines.Children.Add(Text(Loc.T("无有效采样"),12,false,Sub));
             else
             {
-                lines.Children.Add(Text($"平均   {item.Mean:F1}%",12,true,ink));
+                lines.Children.Add(Text((Loc.English ? $"Average   {item.Mean:F1}%" : $"平均   {item.Mean:F1}%"),12,true,ink));
                 string at=Local(item.At).ToString(range==3?"MM-dd HH:mm":"HH:mm:ss");
-                lines.Children.Add(Text($"最高   {item.Peak}%   ·   {at}",12,true,peakInk));
-                lines.Children.Add(Text($"最低   {item.Low}%   ·   {item.Count:N0} 次采样",12,false,Sub));
+                lines.Children.Add(Text((Loc.English ? $"Peak   {item.Peak}%   ·   {at}" : $"最高   {item.Peak}%   ·   {at}"),12,true,peakInk));
+                lines.Children.Add(Text((Loc.English ? $"Low   {item.Low}%   ·   Samples {item.Count:N0}" : $"最低   {item.Low}%   ·   {item.Count:N0} 次采样"),12,false,Sub));
                 if(series==2)lines.Children.Add(Text(PowerNote(i),12,false,Sub));
             }
             tip.Child=lines;
@@ -225,7 +236,7 @@ public partial class App
         void Select(int choice)
         {
             selected=levelModes[series]=choice;
-            metricLabel.Text=choice==1?$"最高时段均值 {bestMean:F1}%":$"峰值 {total.Peak:F1}%";
+            metricLabel.Text=choice==1?(Loc.English ? $"Top average {bestMean:F1}%" : $"最高时段均值 {bestMean:F1}%"):(Loc.English ? $"Peak {total.Peak:F1}%" : $"峰值 {total.Peak:F1}%");
             metricLabel.Foreground=Brush(choice==1?ink:peakInk);
             meanKey.Visibility=choice==2?Visibility.Collapsed:Visibility.Visible;
             peakKey.Visibility=choice==1?Visibility.Collapsed:Visibility.Visible;
@@ -233,12 +244,12 @@ public partial class App
             {
                 var b=(Button)modes.Children[k];
                 b.Style=(Style)Resources[k==choice?"AccentButtonStyle":"SubtleButtonStyle"];
-                AutomationProperties.SetHelpText(b,k==choice?"已选中":"切换曲线");
+                AutomationProperties.SetHelpText(b,k==choice?Loc.T("已选中"):Loc.T("切换曲线"));
             }
             Render();
             if(plot.IsLoaded)Reveal(surface,true);
         }
-        foreach(string name in new[]{"全部","均值","峰值"})
+        foreach(string name in new[]{Loc.T("全部"),Loc.T("均值"),Loc.T("峰值")})
         {
             int index=modes.Children.Count;
             var b=Btn(name,()=>Select(index));
@@ -262,7 +273,7 @@ public partial class App
             if(range==0)
             {
                 MetricHour(title,series==2?9:series+3,i,Slot(i),
-                    $"均值 {reading.Mean:F1}%  ·  峰值 {reading.Peak}%",reading.Count==0,fine?first+i*900:null);
+                    (Loc.English ? $"Average {reading.Mean:F1}%  ·  Peak {reading.Peak}%" : $"均值 {reading.Mean:F1}%  ·  峰值 {reading.Peak}%"),reading.Count==0,fine?first+i*900:null);
                 return;
             }
             var d=range==3?from.AddMonths(i):from.AddDays(i);
@@ -272,10 +283,10 @@ public partial class App
             Draw();
         };
         var legend=Row(meanKey,peakKey);
-        const string note = "空白时段没有有效采样。均值按采样次数加权，峰值取单次最高值。";
+        string note = Loc.T("空白时段没有有效采样。均值按采样次数加权，峰值取单次最高值。");
         ToolTipService.SetToolTip(legend,note);
         AutomationProperties.SetHelpText(plot,note);
-        AutomationProperties.SetName(plot,$"{title}，平均 {total.Mean:F1}%，最高 {total.Peak}%，最低 {total.Low}%");
+        AutomationProperties.SetName(plot,(Loc.English ? $"{title}, average {total.Mean:F1}%, peak {total.Peak}%, low {total.Low}%" : $"{title}，平均 {total.Mean:F1}%，最高 {total.Peak}%，最低 {total.Low}%"));
         return Panel("",header,plot,legend);
     }
 }

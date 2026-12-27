@@ -42,34 +42,34 @@ public partial class App
     UIElement MousePanel()
     {
         var a = ledger.Mouse;
-        var strip = RatioStrip(["左键", "右键", "中键"], [a[0], a[1], a[2]],
-            [colors[0], colors[1], colors[2]], n => $"{n:N0} 次");
-        return Panel("鼠标活动", strip,
-            Columns([Kv("滚轮", $"{a[3] / 120d:N1} 格"), Kv("位移估算", $"{a[4]:N0} px")], 2, !tiny));
+        var strip = RatioStrip([Loc.T("左键"), Loc.T("右键"), Loc.T("中键")], [a[0], a[1], a[2]],
+            [colors[0], colors[1], colors[2]], n => (Loc.English ? $"{n:N0}" : $"{n:N0} 次"));
+        return Panel(Loc.T("鼠标活动"), strip,
+            Columns([Kv(Loc.T("滚轮"), (Loc.English ? $"{a[3] / 120d:N1} ticks" : $"{a[3] / 120d:N1} 格")), Kv(Loc.T("位移估算"), $"{a[4]:N0} px")], 2, !tiny));
     }
 
     void Breakdown(string title, IEnumerable<SoftwareUse> selected, Func<SoftwareUse, long> amount)
     {
         var sorted = selected.Where(a => amount(a) > 0).OrderByDescending(amount).ToList();
-        var body = AppDistribution(sorted,"前台总时长",amount,PreciseTime,LevelInk(0),false);
+        var body = AppDistribution(sorted,Loc.T("前台总时长"),amount,PreciseTime,LevelInk(0),false);
         Info(title, body, "\uE823");
     }
 
     UIElement PurposePanel()
     {
-        string[] labels = ["工作", "娱乐", "其他"];
+        string[] labels = [Loc.T("工作"), Loc.T("娱乐"), Loc.T("其他")];
         int[] kinds = [1, 2, 0];
         var totals = kinds.Select(k => apps.Where(a => a.Category.Kind == k).Sum(a => a.Ms)).ToArray();
-        void Show(int i) => Breakdown(labels[i] + " · 应用明细", apps.Where(a => a.Category.Kind == kinds[i]), a => a.Ms);
-        var caption = Pair(Text("时间分配", 16, true), Flat(Text("调整归属  ›", 13, true, Accent), () => Go(3), "展开应用后选择修改分类"));
-        ToolTipService.SetToolTip(caption.Children[0],"办公、开发、设计和学习默认计入工作。");
+        void Show(int i) => Breakdown(labels[i] + Loc.T(" · 应用明细"), apps.Where(a => a.Category.Kind == kinds[i]), a => a.Ms);
+        var caption = Pair(Text(Loc.T("时间分配"), 16, true), Flat(Text(Loc.T("调整归属  ›"), 13, true, Accent), () => Go(3), Loc.T("展开应用后选择修改分类")));
+        ToolTipService.SetToolTip(caption.Children[0],Loc.T("办公、开发、设计和学习默认计入工作。"));
         return Panel("", caption, RatioStrip(labels, totals, [colors[0], colors[1], Dark ? "8B9BB0" : "8FA6C3"], PreciseTime, Show));
     }
 
     UIElement ActivityHours()
     {
         var peak = ledger.Hours.Max();
-        if (peak == 0) return Panel("24 小时活动", Empty("此时段没有前台使用记录。"));
+        if (peak == 0) return Panel(Loc.T("24 小时活动"), Empty(Loc.T("此时段没有前台使用记录。")));
         var hours = new List<UIElement>(24);
         for (int i = 0; i < 24; i++)
         {
@@ -98,9 +98,9 @@ public partial class App
         int peakAt = Array.IndexOf(ledger.Hours, peak);
         var track = Columns(hours.ToArray(), tiny ? 6 : narrow ? 12 : 24, true);
         track.ColumnSpacing = 4;
-        var hint = period == 0 ? "按本地时间统计" : "按本地小时汇总本期各天";
-        return Panel("24 小时活动", track,
-            HeatmapNote($"{hint}  ·  最活跃 {peakAt:00}:00 – {peakAt + 1:00}:00  ·  {PreciseTime(peak)}", Sub));
+        var hint = period == 0 ? Loc.T("按本地时间统计") : Loc.T("按本地小时汇总本期各天");
+        return Panel(Loc.T("24 小时活动"), track,
+            HeatmapNote((Loc.English ? $"{hint}  ·  Busiest {peakAt:00}:00 – {peakAt + 1:00}:00  ·  {PreciseTime(peak)}" : $"{hint}  ·  最活跃 {peakAt:00}:00 – {peakAt + 1:00}:00  ·  {PreciseTime(peak)}"), Sub));
     }
 
     // Hourly input and foreground charts share the same day ledger. Aggregate
@@ -152,19 +152,19 @@ public partial class App
             e.NewSize.Width < 300 ? Visibility.Collapsed : Visibility.Visible;
         labels.Children.Add(detail);
         var row = Leading(SoftwareIcon(app.Product.Path, app.Product.Title, 32, immediate: true), labels);
-        AutomationProperties.SetName(row, $"{name.Text}，{value}，占比 {percent.Text}");
+        AutomationProperties.SetName(row, (Loc.English ? $"{name.Text}, {value}, {percent.Text} of total" : $"{name.Text}，{value}，占比 {percent.Text}"));
         return row;
     }
 
     UIElement AppDistribution(IReadOnlyList<SoftwareUse> sorted, string caption, Func<SoftwareUse,long> amount,
         Func<long,string> print, string ink, bool processes)
     {
-        if (sorted.Count == 0) return HeatmapNote("这个时段没有记录。", Sub);
+        if (sorted.Count == 0) return HeatmapNote(Loc.T("这个时段没有记录。"), Sub);
         long total = sorted.Sum(amount);
         var panel = Col(12);
         panel.Tag = "Xi.Distribution";
         int count = sorted.Count(a => a.Product != SoftwareCatalog.Unknown);
-        string context = count == sorted.Count ? $"{count} 款应用" : $"{count} 款应用与未分类记录";
+        string context = count == sorted.Count ? (Loc.English ? Loc.Count(count, "app", "apps") : $"{count} 款应用") : (Loc.English ? Loc.Count(count, "app", "apps") + " and uncategorized activity" : $"{count} 款应用与未分类记录");
         panel.Children.Add(DialogSummary(caption, print(total), context));
         panel.Children.Add(Batch(sorted, 10, (app, index) =>
         {
@@ -190,15 +190,15 @@ public partial class App
     {
         var list = HourApps(points, hour, metric);
         if (metric == HourMetric.Duration)
-            return AppDistribution(list,"前台总时长",a => a.Ms,PreciseTime,LevelInk(0),true);
+            return AppDistribution(list,Loc.T("前台总时长"),a => a.Ms,PreciseTime,LevelInk(0),true);
         bool keyboard = metric == HourMetric.Keyboard;
-        return AppDistribution(list, keyboard ? "按键合计" : "点击合计", a => keyboard ? a.Keys : a.Clicks,
-            n => $"{n:N0} 次", keyboard ? LevelInk(1) : TrafficTeal,true);
+        return AppDistribution(list, keyboard ? Loc.T("按键合计") : Loc.T("点击合计"), a => keyboard ? a.Keys : a.Clicks,
+            n => (Loc.English ? $"{n:N0}" : $"{n:N0} 次"), keyboard ? LevelInk(1) : TrafficTeal,true);
     }
 
     void InputHour(int hour, bool keyboard)
     {
         var panel = HourDistribution(usage,hour,keyboard ? HourMetric.Keyboard : HourMetric.Clicks);
-        Info($"{hour:00}:00 – {hour + 1:00}:00 · " + (keyboard ? "键盘" : "鼠标"), panel, keyboard ? "\uE765" : "\uE962");
+        Info($"{hour:00}:00 – {hour + 1:00}:00 · " + (keyboard ? Loc.T("键盘") : Loc.T("鼠标")), panel, keyboard ? "\uE765" : "\uE962");
     }
 }

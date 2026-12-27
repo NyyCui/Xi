@@ -88,6 +88,7 @@ public partial class App
         var startDate=start;
         int count=BinCount;
         var config=ini;
+        int focusMinutes=Opt("FocusMinutes",30);
         var prior=ComparisonRange.Prior(start,end,period,DateTime.Now,false);
         var monitor=flushPending?core:0;
         bool wide=period!=0 || needDays;
@@ -121,13 +122,12 @@ public partial class App
                         bool indexed=HistoryIndex.Ready(reader);
                         if(needApps)
                         {
-                            next=SoftwareLedger.Read(reader,catalog,id.From,id.To,token,id.period);
+                            next=SoftwareLedger.Read(reader,catalog,id.From,id.To,token,id.period,config,focusMinutes);
                             token.ThrowIfCancellationRequested();
-                            AnalyticsPreferences.Apply(config,next.Apps);
-                            next.ReadSummaries(reader,id.From,id.To,prior,token,indexed);
+                            next.ReadSummaries(reader,id.From,id.To,prior,token,indexed,catalog,config);
                         }
                         if(needMetrics) metrics=ReadMetrics(reader,id.page,id.period,startDate,id.From,id.To,count,indexed,token);
-                        if(needDays) calendar=DailyTotals(reader,id.page==5,id.page==5?new DateTimeOffset(DateTime.Today.AddDays(-363)).ToUnixTimeSeconds():0,indexed,token);
+                        if(needDays) calendar=DailyTotals(reader,id.page==5,id.page==5?HistoryIndex.Boundary(DateTime.Today.AddDays(-363)):0,indexed,token);
                         snapshot.CommandText="COMMIT";
                         snapshot.ExecuteNonQuery();
                     },token);

@@ -16,14 +16,15 @@ internal sealed record HealthItem(long Time, HealthKind Kind, string Source, int
     public bool Alert => Failure || Load || Product != null || Kind is HealthKind.SystemError or HealthKind.UpdateFailed;
     public string Label => Kind switch
     {
-        HealthKind.Crash => "应用崩溃", HealthKind.Hang => "应用无响应",
-        HealthKind.Restart => "异常关机后重启", HealthKind.BugCheck => "系统错误检查",
-        HealthKind.Boot => "系统启动", HealthKind.Stop => "系统关闭",
-        HealthKind.ShutdownRequest => "关机或重启请求",
-        HealthKind.Sleep => "进入睡眠", HealthKind.Resume => "唤醒",
-        HealthKind.Update => "更新已安装", HealthKind.UpdateFailed => "更新安装失败",
-        HealthKind.Cpu => "CPU 持续高负载", HealthKind.Ram => "内存占用提醒",
-        _ => "系统错误"
+        HealthKind.Crash => Loc.English ? "App crash" : "应用崩溃",
+        HealthKind.Hang => Loc.English ? "App hang" : "应用无响应",
+        HealthKind.Restart => Loc.T("异常关机后重启"), HealthKind.BugCheck => Loc.T("系统错误检查"),
+        HealthKind.Boot => Loc.T("系统启动"), HealthKind.Stop => Loc.T("系统关闭"),
+        HealthKind.ShutdownRequest => Loc.T("关机或重启请求"),
+        HealthKind.Sleep => Loc.T("进入睡眠"), HealthKind.Resume => Loc.T("唤醒"),
+        HealthKind.Update => Loc.T("更新已安装"), HealthKind.UpdateFailed => Loc.T("更新安装失败"),
+        HealthKind.Cpu => Loc.T("CPU 持续高负载"), HealthKind.Ram => Loc.T("内存占用提醒"),
+        _ => Loc.T("系统错误")
     };
     public string Origin => Id == 0 ? Source : $"{Source} · {Id}";
 }
@@ -84,11 +85,11 @@ internal sealed class HealthLog
             string fault = Path.GetFileName(module ?? "");
             bool valid = fault.Length is > 4 and <= 255 && fault.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
                 (fault.EndsWith(".dll",StringComparison.OrdinalIgnoreCase) || fault.EndsWith(".exe",StringComparison.OrdinalIgnoreCase));
-            string text = valid ? "故障模块 " + fault : "";
+            string text = valid ? Loc.T("故障模块 ") + fault : "";
             string code = exceptionCode ?? "";
             if (code.StartsWith("0x",StringComparison.OrdinalIgnoreCase)) code = code[2..];
             if (code.Length == 8 && code.All(char.IsAsciiHexDigit))
-                text += (valid ? "   ·   " : "") + "异常代码 0x" + code.ToUpperInvariant();
+                text += (valid ? "   ·   " : "") + Loc.T("异常代码 0x") + code.ToUpperInvariant();
             return text;
         }
         if (kind is HealthKind.Update or HealthKind.UpdateFailed && updateTitle is { Length: <= 1024 })
@@ -99,10 +100,10 @@ internal sealed class HealthLog
     public void Windows(long from, long until, CancellationToken token)
     {
         string range = $"TimeCreated[@SystemTime>='{DateTimeOffset.FromUnixTimeSeconds(from).UtcDateTime:O}' and @SystemTime<'{DateTimeOffset.FromUnixTimeSeconds(until).UtcDateTime:O}']";
-        Scan("Application", "应用日志", "(EventID=1000 and Provider[@Name='Application Error']) or (EventID=1002 and Provider[@Name='Application Hang'])");
+        Scan("Application", Loc.T("应用日志"), "(EventID=1000 and Provider[@Name='Application Error']) or (EventID=1002 and Provider[@Name='Application Hang'])");
         // Keep noisy service errors from crowding out power, boot and update events.
-        Scan("System", "系统活动", "EventID=41 or EventID=6008 or EventID=1001 or EventID=12 or EventID=13 or EventID=1074 or EventID=42 or EventID=107 or (EventID=1 and Provider[@Name='Microsoft-Windows-Power-Troubleshooter']) or EventID=19 or EventID=20");
-        Scan("System", "系统错误", "Level=1 or Level=2", true);
+        Scan("System", Loc.T("系统活动"), "EventID=41 or EventID=6008 or EventID=1001 or EventID=12 or EventID=13 or EventID=1074 or EventID=42 or EventID=107 or (EventID=1 and Provider[@Name='Microsoft-Windows-Power-Troubleshooter']) or EventID=19 or EventID=20");
+        Scan("System", Loc.T("系统错误"), "Level=1 or Level=2", true);
 
         void Scan(string channel, string group, string filter, bool other = false)
         {
@@ -122,7 +123,7 @@ internal sealed class HealthLog
                     if (item == null) break;
                     if (i == Limit)
                     {
-                        Warnings.Add($"{group}仅读取最近 {Limit:N0} 条匹配日志");
+                        Warnings.Add((Loc.English ? $"{group} limited to the latest {Limit:N0} matches" : $"{group}仅读取最近 {Limit:N0} 条匹配日志"));
                         break;
                     }
                     if (item.TimeCreated is not { } local) continue;
@@ -164,7 +165,7 @@ internal sealed class HealthLog
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                Warnings.Add(group + (e is UnauthorizedAccessException ? "无读取权限" : "未能完整读取"));
+                Warnings.Add(group + (e is UnauthorizedAccessException ? Loc.T("无读取权限") : Loc.T("未能完整读取")));
             }
         }
     }
@@ -186,11 +187,11 @@ internal sealed class HealthLog
             token.ThrowIfCancellationRequested();
             if (i == Limit)
             {
-                Warnings.Add($"负载仅读取最近 {Limit:N0} 条记录");
+                Warnings.Add((Loc.English ? $"Showing the latest {Limit:N0} load alerts" : $"负载仅读取最近 {Limit:N0} 条记录"));
                 break;
             }
             string label = reader.GetString(1);
-            Items.Add(new(reader.GetInt64(0), label.StartsWith("持续高负载") ? HealthKind.Cpu : HealthKind.Ram, "汐", 0, label));
+            Items.Add(new(reader.GetInt64(0), label.StartsWith("持续高负载") ? HealthKind.Cpu : HealthKind.Ram, Loc.T("汐"), 0, label));
         }
     }
 

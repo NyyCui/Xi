@@ -100,15 +100,15 @@ public partial class App
         }).ToArray(), n, true);
         hit.ColumnSpacing = 0;
         area.Children.Add(hit);
-        AutomationProperties.SetName(chart, $"最近活跃的 {n} 分钟，单分钟峰值 {PreciseTime(peak)}");
+        AutomationProperties.SetName(chart, (Loc.English ? $"Last {n} active minutes · Peak {PreciseTime(peak)} per minute" : $"最近活跃的 {n} 分钟，单分钟峰值 {PreciseTime(peak)}"));
         return chart;
     }
     string DetailPeriod() => period switch
     {
-        0 => start.ToString("yyyy 年 M 月 d 日"),
+        0 => start.ToString(Loc.T("yyyy 年 M 月 d 日"),Loc.Culture),
         1 => $"{start:yyyy/M/d} – {end.AddDays(-1):yyyy/M/d}",
-        2 => start.ToString("yyyy 年 M 月"),
-        _ => start.ToString("yyyy 年")
+        2 => start.ToString(Loc.T("yyyy 年 M 月"),Loc.Culture),
+        _ => start.ToString(Loc.T("yyyy 年"),Loc.Culture)
     };
 
     StackPanel DurationDisplay(long ms, bool slim)
@@ -124,9 +124,9 @@ public partial class App
             row.Children.Add(number);
             row.Children.Add(unit);
         }
-        if (ms >= 3600000) AddPart(ms / 3600000, "时");
-        if (ms >= 60000) AddPart(ms / 60000 % 60, "分");
-        if (ms < 3600000) AddPart(ms / 1000 % 60, "秒");
+        if (ms >= 3600000) AddPart(ms / 3600000, Loc.T("时"));
+        if (ms >= 60000) AddPart(ms / 60000 % 60, Loc.T("分"));
+        if (ms < 3600000) AddPart(ms / 1000 % 60, Loc.T("秒"));
         if (ms is > 0 and < 1000) ((TextBlock)row.Children[0]).Text = "< 1";
         ToolTipService.SetToolTip(row, PreciseTime(ms));
         return row;
@@ -135,11 +135,11 @@ public partial class App
     {
         var duration = Col(2);
         duration.VerticalAlignment = VerticalAlignment.Center;
-        duration.Children.Add(Text("前台使用时长", 13, false, Sub));
+        duration.Children.Add(Text(Loc.T("前台使用时长"), 13, false, Sub));
         duration.Children.Add(DurationDisplay(a.Ms, slim));
         double share = a.Ms * 100d / Math.Max(1, active);
         string pct = share is > 0 and < .05 ? "< 0.1%" : share.ToString("0.#") + "%";
-        var percent = Row(Text("占总时长", 12, false, Sub), Text(pct, 13, true, Accent));
+        var percent = Row(Text(Loc.T("占总时长"), 12, false, Sub), Text(pct, 13, true, Accent));
         percent.Spacing = 5;
         duration.Children.Add(percent);
         var panel = new Grid { ColumnSpacing = 15 };
@@ -150,9 +150,9 @@ public partial class App
         {
             panel.ColumnDefinitions[0].MinWidth = slim ? 136 : 185;
             var trend = Col(1);
-            string caption = period == 0 ? "每分钟前台时长" : series.Last.ToString("M 月 d 日") + " · 每分钟";
+            string caption = period == 0 ? Loc.T("每分钟前台时长") : series.Last.ToString(Loc.T("M 月 d 日"),Loc.Culture) + Loc.T(" · 每分钟");
             trend.Children.Add(slim ? Text(caption, 12, false, Sub)
-                : Pair(Text(caption, 12, false, Sub), Text("峰值 " + PreciseTime(series.Values.Max()), 12, false, Sub)));
+                : Pair(Text(caption, 12, false, Sub), Text(Loc.T("峰值 ") + PreciseTime(series.Values.Max()), 12, false, Sub)));
             trend.Children.Add(ActivityPlot(series));
             Grid.SetColumn(trend, 1);
             panel.Children.Add(trend);
@@ -184,14 +184,14 @@ public partial class App
             };
         }
         var metrics = Columns([
-            Metric("\uE8A7", "切入前台", $"{a.Entries:N0} 次", 0),
-            Metric("\uE765", "键盘", $"{a.Keys:N0}", 1),
-            Metric("\uE962", "鼠标点击", $"{a.Clicks:N0}", 2),
-            Metric("\uE916", "最长连续", a.Longest < 3600000 ? PreciseTime(a.Longest) : Time(a.Longest), 3)
+            Metric("\uE8A7", Loc.T("切入前台"), (Loc.English ? $"{a.Entries:N0}" : $"{a.Entries:N0} 次"), 0),
+            Metric("\uE765", Loc.T("键盘"), $"{a.Keys:N0}", 1),
+            Metric("\uE962", Loc.T("鼠标点击"), $"{a.Clicks:N0}", 2),
+            Metric("\uE916", Loc.T("最长连续"), a.Longest < 3600000 ? PreciseTime(a.Longest) : Time(a.Longest), 3)
         ], stack ? 2 : 4, true);
         metrics.ColumnSpacing = 2;
         metrics.Margin = new Thickness(0, 20, 0, 14);
-        ToolTipService.SetToolTip(metrics.Children[3], $"最长连续使用时长（估算）  {PreciseTime(a.Longest)}");
+        ToolTipService.SetToolTip(metrics.Children[3], (Loc.English ? $"Longest session (est.)  {PreciseTime(a.Longest)}" : $"最长连续使用时长（估算）  {PreciseTime(a.Longest)}"));
         return metrics;
     }
     string DetailLine => Dark ? "384353" : "E4EAF2";
