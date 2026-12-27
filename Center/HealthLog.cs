@@ -109,10 +109,10 @@ internal sealed class HealthLog
             token.ThrowIfCancellationRequested();
             try
             {
-                using var fields = other ? null : new EventLogPropertySelector([
+                using var fields = other ? null : new EventLogPropertySelector(new string[] {
                     "Event/EventData/Data[@Name='ModuleName']",
                     "Event/EventData/Data[@Name='ExceptionCode']",
-                    "Event/EventData/Data[@Name='updateTitle']"]);
+                    "Event/EventData/Data[@Name='updateTitle']" });
                 using var reader = new EventLogReader(new EventLogQuery(channel, PathType.LogName,
                     $"*[System[({filter}) and {range}]]") { ReverseDirection = true }) { BatchSize = 64 };
                 for (int i = 0; ; i++)

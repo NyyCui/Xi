@@ -125,7 +125,7 @@ public partial class App
         try
         {
             var points = await DetailQuery(db => HealthPoints(db,t));
-            Require(points.Select(i => i.Stamp).SequenceEqual([t-5,t-300,t+300]),"nearest replay and bounds");
+            Require(points.Select(i => i.Stamp).SequenceEqual(new long[] { t-5, t-300, t+300 }),"nearest replay and bounds");
 
             await Press(Local(t).ToString("MM-dd HH:mm:ss"));
             try

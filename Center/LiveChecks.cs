@@ -12,11 +12,11 @@ public partial class App
     {
         if (!test || core != 0 || System.IO.Path.GetFileName(dir) != "testdata")
             throw new InvalidOperationException("Live tests require isolation");
-        var busiest = LiveSampler.Busiest([
+        var busiest = LiveSampler.Busiest(new (string key, double value)[] {
             ("pid_1_luid_A_eng_0_engtype_3D", 23), ("pid_2_luid_A_eng_0_engtype_3D", 41),
             ("pid_3_luid_A_eng_1_engtype_3D", 51), ("pid_4_luid_B_eng_0_engtype_Copy", 60)
-        ]);
-        if (busiest != ("3D", 64d) || !double.IsNaN(LiveSampler.Busiest([]).Item2) ||
+        });
+        if (busiest != ("3D", 64d) || !double.IsNaN(LiveSampler.Busiest(Array.Empty<(string, double)>()).Item2) ||
             LiveSampler.ImageName("Code#1", false) != "Code.exe" ||
             LiveSampler.ImageName("Code:42", true) != "Code.exe")
             throw new Exception("Live counter grouping");
